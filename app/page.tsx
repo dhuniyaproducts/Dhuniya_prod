@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { getSupabase } from "@/lib/supabase";
 import { optimizeImageUrl } from "@/lib/cloudinary";
+import { parseImagesList, parseProductMeta } from "@/lib/productMeta";
 import {
   Sparkles,
   MapPin,
@@ -15,6 +16,7 @@ import {
   Clock,
   Sparkle,
   ZoomIn,
+  Layers,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -30,16 +32,30 @@ type Product = {
   images?: string[];
   description?: string;
   contents?: string;
+  parentId?: number;
 };
 
 const money = (v: number) => `Rs. ${v.toLocaleString("en-LK")}`;
 
 // ── Clean & Fast Product Card Component ──────────────────────────────────────
-function ProductCard({ product, index }: { product: Product; index: number }) {
+function ProductCard({
+  product,
+  subProducts = [],
+  index,
+}: {
+  product: Product;
+  subProducts?: Product[];
+  index: number;
+}) {
   const [imgErr, setImgErr] = useState(false);
 
   const allImages = [product.imageUrl, ...(product.images ?? [])].filter(Boolean) as string[];
   const hasMultiple = allImages.length > 1;
+  const optionCount = subProducts.length > 0 ? subProducts.length + 1 : 0;
+  const minOptionPrice =
+    subProducts.length > 0
+      ? Math.min(product.price, ...subProducts.map((s) => s.price))
+      : product.price;
 
   const initials = product.name
     .split(" ")
@@ -77,19 +93,36 @@ function ProductCard({ product, index }: { product: Product; index: number }) {
 
         {/* Price badge */}
         <div className="absolute bottom-2 left-2 sm:bottom-3 sm:left-3 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 px-2.5 sm:px-3.5 py-0.5 sm:py-1 text-[11px] sm:text-xs font-black text-white shadow-md shadow-black/50">
-          {money(product.price)} <span className="font-normal text-[9px] sm:text-[11px] text-amber-100">/ {product.unit}</span>
+          {subProducts.length > 0 && minOptionPrice < product.price ? (
+            <>
+              <span className="font-normal text-[9px] sm:text-[10px] text-amber-100 mr-1">From</span>
+              {money(minOptionPrice)}
+            </>
+          ) : (
+            <>
+              {money(product.price)}{" "}
+              <span className="font-normal text-[9px] sm:text-[11px] text-amber-100">/ {product.unit}</span>
+            </>
+          )}
         </div>
 
         {/* Top badges */}
         <div className="absolute top-2 right-2 sm:top-3 sm:right-3 flex gap-1 z-10">
+          {optionCount > 0 && (
+            <div className="rounded-full bg-amber-500/90 border border-amber-300/60 px-2 py-0.5 text-[9px] sm:text-[10px] font-extrabold text-black flex items-center gap-1 shadow-sm">
+              <Layers className="size-2.5" /> {optionCount} Options
+            </div>
+          )}
           {hasMultiple && (
             <div className="rounded-full bg-black/75 border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold text-amber-300 flex items-center gap-1 shadow-sm">
               <ZoomIn className="size-2.5" /> {allImages.length}
             </div>
           )}
-          <div className="rounded-full bg-black/70 border border-white/15 px-2 py-0.5 text-[9px] sm:text-[10px] font-bold text-amber-300">
-            Fresh
-          </div>
+          {optionCount === 0 && (
+            <div className="rounded-full bg-black/70 border border-white/15 px-2 py-0.5 text-[9px] sm:text-[10px] font-bold text-amber-300">
+              Fresh
+            </div>
+          )}
         </div>
       </div>
 
@@ -121,6 +154,14 @@ function ProductCard({ product, index }: { product: Product; index: number }) {
         <p className="mt-1.5 sm:mt-2 text-[11px] sm:text-xs text-slate-300/80 leading-relaxed flex-1 line-clamp-2">
           {product.description?.trim() || "Authentic eastern recipe made fresh with premium ingredients in Maruthamunai."}
         </p>
+
+        {subProducts.length > 0 && (
+          <div className="mt-2 flex items-center gap-1 flex-wrap">
+            <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+              {money(product.price)}/{product.unit} + {subProducts.length} pack{subProducts.length > 1 ? "s" : ""}
+            </span>
+          </div>
+        )}
 
         <div className="mt-2.5 pt-2.5 border-t border-white/10 flex items-center justify-between text-xs">
           <div className="flex items-center gap-0.5 sm:gap-1">
@@ -354,19 +395,23 @@ export default function PublicPage() {
 
       if (error) throw error;
       if (data && data.length > 0) {
-        const raw = data.map((p: any) => ({
-          id: Number(p.id),
-          name: p.name,
-          nameTamil: p.name_tamil || undefined,
-          nameSinhala: p.name_sinhala || undefined,
-          unit: p.unit,
-          price: Number(p.price),
-          active: Boolean(p.active),
-          imageUrl: p.image_url || undefined,
-          images: Array.isArray(p.images) ? p.images : (p.images ? (() => { try { return JSON.parse(p.images); } catch { return []; } })() : []),
-          description: p.description || undefined,
-          contents: p.contents || undefined,
-        }));
+        const raw: Product[] = data.map((p: any) => {
+          const { cleanDescription, parentId } = parseProductMeta(p.description, p.parent_id);
+          return {
+            id: Number(p.id),
+            name: p.name,
+            nameTamil: p.name_tamil || undefined,
+            nameSinhala: p.name_sinhala || undefined,
+            unit: p.unit,
+            price: Number(p.price),
+            active: Boolean(p.active),
+            imageUrl: p.image_url || undefined,
+            images: parseImagesList(p.images),
+            description: cleanDescription,
+            contents: p.contents || undefined,
+            parentId,
+          };
+        });
 
         // Deduplicate by name and merge richest attributes
         const mapByName = new Map<string, Product>();
@@ -385,6 +430,7 @@ export default function PublicPage() {
               contents: item.contents || existing.contents,
               nameTamil: item.nameTamil || existing.nameTamil,
               nameSinhala: item.nameSinhala || existing.nameSinhala,
+              parentId: item.parentId ?? existing.parentId,
             });
           }
         }
@@ -405,6 +451,8 @@ export default function PublicPage() {
   useEffect(() => {
     loadProducts();
   }, []);
+
+  const mainProducts = products.filter((p) => !p.parentId);
 
   return (
     <div className="bg-[#0a0600] text-white min-h-screen selection:bg-amber-500 selection:text-black">
@@ -457,10 +505,10 @@ export default function PublicPage() {
               Prepared to order with pure ghee, whole milk, and eastern culinary traditions. Tap any sweet to see full details and photos.
             </p>
 
-            {products.length > 0 && (
+            {mainProducts.length > 0 && (
               <div className="flex items-center justify-center gap-1.5 mt-4 text-[11px] sm:text-xs font-bold text-slate-400">
                 <span className="size-2 rounded-full bg-emerald-400" />
-                <span>{products.length} Traditional Sweet{products.length !== 1 ? "s" : ""}</span>
+                <span>{mainProducts.length} Traditional Sweet{mainProducts.length !== 1 ? "s" : ""}</span>
               </div>
             )}
           </div>
@@ -470,7 +518,7 @@ export default function PublicPage() {
               <div className="size-10 rounded-full border-2 border-amber-500/20 border-t-amber-500 animate-spin" />
               <p className="text-sm text-slate-400 font-medium">Loading sweet catalog…</p>
             </div>
-          ) : products.length === 0 ? (
+          ) : mainProducts.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
               <div className="size-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 mb-4">
                 <Sparkle className="size-7" />
@@ -495,8 +543,13 @@ export default function PublicPage() {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2.5 sm:gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {products.map((product, i) => (
-                <ProductCard key={product.id} product={product} index={i} />
+              {mainProducts.map((product, i) => (
+                <ProductCard
+                  key={product.id}
+                  product={product}
+                  subProducts={products.filter((sub) => sub.parentId === product.id)}
+                  index={i}
+                />
               ))}
             </div>
           )}

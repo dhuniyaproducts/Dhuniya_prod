@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { getSupabase } from "@/lib/supabase";
 import CloudinaryUpload from "@/components/CloudinaryUpload";
 import { deleteCloudinaryImage, optimizeImageUrl } from "@/lib/cloudinary";
+import { encodeProductDescription, parseImagesList, parseProductMeta } from "@/lib/productMeta";
 import {
   ArrowRight,
   Calendar,
@@ -50,6 +51,7 @@ export type Product = {
   images?: string[];        // extra gallery images for public page
   description?: string;
   contents?: string;        // ingredients / contents shown on public page
+  parentId?: number;        // if set, this item is a Sub Product linked to a Main Product
 };
 
 export type Customer = {
@@ -1342,10 +1344,12 @@ type ProductFormData = {
   images?: string[];
   description?: string;
   contents?: string;
+  parentId?: number;
 };
 
-function ProductModal({ initial, onSave, onClose }: {
+function ProductModal({ initial, products = [], onSave, onClose }: {
   initial?: Product;
+  products?: Product[];
   onSave: (data: ProductFormData) => void;
   onClose: () => void;
 }) {
@@ -1361,8 +1365,19 @@ function ProductModal({ initial, onSave, onClose }: {
     images: initial?.images ?? [],
     description: initial?.description ?? "",
     contents: initial?.contents ?? "",
+    parentId: initial?.parentId,
   });
-  const [errors, setErrors] = useState<Partial<ProductFormData>>({});
+  const [isSubProduct, setIsSubProduct] = useState<boolean>(Boolean(initial?.parentId));
+  const [errors, setErrors] = useState<Partial<Record<keyof ProductFormData, string>>>({});
+
+  const linkedSubCount = initial ? products.filter((p) => p.parentId === initial.id).length : 0;
+  const mainProductOptions = useMemo(
+    () =>
+      products
+        .filter((p) => !p.parentId && p.id !== initial?.id)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
+    [products, initial?.id]
+  );
 
   // Multi-image gallery upload state
   const [galleryUploading, setGalleryUploading] = useState<{ name: string; progress: "uploading" | "done" | "error" }[]>([]);
@@ -1416,16 +1431,20 @@ function ProductModal({ initial, onSave, onClose }: {
   };
 
   const validate = () => {
-    const e: Partial<ProductFormData> = {};
+    const e: Partial<Record<keyof ProductFormData, string>> = {};
     if (!form.name.trim()) e.name = "Name is required";
     if (!form.price || isNaN(Number(form.price)) || Number(form.price) <= 0) e.price = "Valid price required";
+    if (isSubProduct && !form.parentId) e.parentId = "Please select which Main Product this connects to";
     return e;
   };
 
   const submit = () => {
     const e = validate();
     if (Object.keys(e).length) { setErrors(e); return; }
-    onSave(form);
+    onSave({
+      ...form,
+      parentId: isSubProduct ? form.parentId : undefined,
+    });
   };
 
   const removeGalleryImage = (idx: number) => {
@@ -1454,6 +1473,86 @@ function ProductModal({ initial, onSave, onClose }: {
               className={`w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-500/20 transition-all ${errors.name ? "border-rose-400 bg-rose-50/30" : "border-slate-300"}`}
             />
             {errors.name && <p className="mt-1 text-xs text-rose-600">{errors.name}</p>}
+          </div>
+
+          {/* Main Product vs Sub Product Hierarchy */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                Public Catalog Grouping
+              </p>
+              <span className="text-[10px] font-semibold text-slate-400">
+                {isSubProduct ? "Shown inside Main Product" : "Shown on Public Front Page"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSubProduct(false);
+                  setForm((prev) => ({ ...prev, parentId: undefined }));
+                  if (errors.parentId) setErrors((prev) => ({ ...prev, parentId: undefined }));
+                }}
+                className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all cursor-pointer text-left ${
+                  !isSubProduct
+                    ? "border-amber-500 bg-amber-50 text-amber-900 shadow-2xs ring-1 ring-amber-500/30"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <span className="block">Main Product</span>
+                <span className="block text-[10px] font-normal text-slate-500 mt-0.5">Featured on store front</span>
+              </button>
+              <button
+                type="button"
+                disabled={linkedSubCount > 0}
+                onClick={() => setIsSubProduct(true)}
+                className={`rounded-xl border px-3 py-2 text-xs font-bold transition-all text-left ${
+                  linkedSubCount > 0
+                    ? "border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-70"
+                    : isSubProduct
+                    ? "border-amber-500 bg-amber-50 text-amber-900 shadow-2xs ring-1 ring-amber-500/30 cursor-pointer"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer"
+                }`}
+              >
+                <span className="block">Sub Product</span>
+                <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
+                  {linkedSubCount > 0 ? `Has ${linkedSubCount} sub item${linkedSubCount > 1 ? "s" : ""}` : "Pack / option under Main"}
+                </span>
+              </button>
+            </div>
+
+            {isSubProduct && (
+              <div className="pt-1">
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Connect to Main Product *
+                </label>
+                {mainProductOptions.length === 0 ? (
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                    No Main Products available yet. Create a Main Product first.
+                  </p>
+                ) : (
+                  <select
+                    value={form.parentId ? String(form.parentId) : ""}
+                    onChange={(e) => {
+                      const val = e.target.value ? Number(e.target.value) : undefined;
+                      setForm((prev) => ({ ...prev, parentId: val }));
+                      if (errors.parentId) setErrors((prev) => ({ ...prev, parentId: undefined }));
+                    }}
+                    className={`w-full rounded-xl border bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-500/20 ${
+                      errors.parentId ? "border-rose-400 bg-rose-50/40" : "border-slate-300"
+                    }`}
+                  >
+                    <option value="">-- Select Main Product --</option>
+                    {mainProductOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({money(m.price)} / {m.unit})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {errors.parentId && <p className="mt-1 text-xs text-rose-600">{errors.parentId}</p>}
+              </div>
+            )}
           </div>
 
           {/* Multilanguage names — public page only */}
@@ -1678,11 +1777,21 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
   const [editProduct, setEditProduct] = useState<Product | null>(null);
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const [query, setQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState<"all" | "main" | "sub">("all");
+
+  const mainCount = useMemo(() => products.filter((p) => !p.parentId).length, [products]);
+  const subCount = useMemo(() => products.filter((p) => Boolean(p.parentId)).length, [products]);
 
   const sortedProducts = useMemo(() => {
     let list = [...products].sort((a, b) =>
       a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
     );
+
+    if (typeFilter === "main") {
+      list = list.filter((p) => !p.parentId);
+    } else if (typeFilter === "sub") {
+      list = list.filter((p) => Boolean(p.parentId));
+    }
 
     if (query.trim()) {
       const q = query.toLowerCase().trim();
@@ -1691,7 +1800,7 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
       );
     }
     return list;
-  }, [products, query]);
+  }, [products, query, typeFilter]);
 
   return (
     <>
@@ -1724,8 +1833,8 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
           </div>
         </div>
 
-        {/* Search Toolbar */}
-        <div className="mt-3.5 flex items-center gap-2">
+        {/* Search & Main/Sub Filter Toolbar */}
+        <div className="mt-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="relative flex-1 max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-slate-400" />
             <input
@@ -1743,6 +1852,27 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
                 <X className="size-3.5" />
               </button>
             )}
+          </div>
+
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200 self-start sm:self-auto">
+            {([
+              { id: "all", label: `All (${products.length})` },
+              { id: "main", label: `Main (${mainCount})` },
+              { id: "sub", label: `Sub (${subCount})` },
+            ] as const).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTypeFilter(t.id)}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+                  typeFilter === t.id
+                    ? "bg-white text-amber-700 shadow-2xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1774,6 +1904,8 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
                   return sum + (Number(it?.qty) || 0);
                 }, 0);
                 const displayDemand = isWhole ? Math.round(totalOrdered) : totalOrdered.toFixed(1);
+                const parentProd = p.parentId ? products.find((m) => m.id === p.parentId) : undefined;
+                const childCount = !p.parentId ? products.filter((c) => c.parentId === p.id).length : 0;
 
                 return (
                   <div key={p.id} className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs hover:border-amber-300 transition-all flex items-center justify-between gap-2.5">
@@ -1791,6 +1923,15 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
                           <span className={`inline-flex items-center rounded-md px-1.5 py-0.2 text-[9px] font-bold border ${p.active ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-slate-100 text-slate-500 border-slate-200"}`}>
                             {p.active ? "Active" : "Archived"}
                           </span>
+                          {p.parentId ? (
+                            <span className="inline-flex items-center rounded-md bg-blue-50 border border-blue-200 px-1.5 py-0.2 text-[9px] font-bold text-blue-700 truncate max-w-[140px]">
+                              ↳ Sub · {parentProd?.name ?? "Main"}
+                            </span>
+                          ) : childCount > 0 ? (
+                            <span className="inline-flex items-center rounded-md bg-amber-50 border border-amber-200 px-1.5 py-0.2 text-[9px] font-bold text-amber-800">
+                              Main · {childCount} sub
+                            </span>
+                          ) : null}
                         </div>
                         <div className="flex items-center gap-2 mt-0.5 text-xs flex-wrap">
                           <span className="font-bold text-amber-700">{money(p.price)} <span className="font-normal text-slate-400">/ {p.unit}</span></span>
@@ -1852,6 +1993,8 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
                         return sum + (Number(it?.qty) || 0);
                       }, 0);
                       const displayDemand = isWhole ? Math.round(totalOrdered) : totalOrdered.toFixed(2);
+                      const parentProd = p.parentId ? products.find((m) => m.id === p.parentId) : undefined;
+                      const childCount = !p.parentId ? products.filter((c) => c.parentId === p.id).length : 0;
 
                       return (
                         <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
@@ -1865,7 +2008,22 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
                                 </div>
                               )}
                               <div className="min-w-0 max-w-xs">
-                                <span className="font-bold text-slate-900 block truncate text-sm">{p.name}</span>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-bold text-slate-900 truncate text-sm">{p.name}</span>
+                                  {p.parentId ? (
+                                    <span className="inline-flex items-center rounded-md bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 whitespace-nowrap">
+                                      ↳ Sub of {parentProd?.name ?? "Main"}
+                                    </span>
+                                  ) : childCount > 0 ? (
+                                    <span className="inline-flex items-center rounded-md bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 whitespace-nowrap">
+                                      Main · {childCount} sub
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center rounded-md bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 whitespace-nowrap">
+                                      Main
+                                    </span>
+                                  )}
+                                </div>
                                 {p.description && (
                                   <span className="text-[11px] text-slate-400 block truncate">{p.description}</span>
                                 )}
@@ -1919,6 +2077,7 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
       {(showModal || editProduct) && (
         <ProductModal
           initial={editProduct ?? undefined}
+          products={products}
           onSave={(data) => {
             if (editProduct) { onEdit(editProduct.id, data); setEditProduct(null); }
             else { onAdd(data); setShowModal(false); }
@@ -4499,19 +4658,23 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
           .order("id", { ascending: true });
         if (prodErr) throw prodErr;
         if (prodData && prodData.length > 0) {
-          const loadedProducts: Product[] = prodData.map((p: any) => ({
-            id: Number(p.id),
-            name: p.name,
-            nameTamil: p.name_tamil || undefined,
-            nameSinhala: p.name_sinhala || undefined,
-            unit: p.unit,
-            price: Number(p.price),
-            active: Boolean(p.active),
-            imageUrl: p.image_url || undefined,
-            images: Array.isArray(p.images) ? p.images : (p.images ? (() => { try { return JSON.parse(p.images); } catch { return []; } })() : []),
-            description: p.description || undefined,
-            contents: p.contents || undefined,
-          }));
+          const loadedProducts: Product[] = prodData.map((p: any) => {
+            const { cleanDescription, parentId } = parseProductMeta(p.description, p.parent_id);
+            return {
+              id: Number(p.id),
+              name: p.name,
+              nameTamil: p.name_tamil || undefined,
+              nameSinhala: p.name_sinhala || undefined,
+              unit: p.unit,
+              price: Number(p.price),
+              active: Boolean(p.active),
+              imageUrl: p.image_url || undefined,
+              images: parseImagesList(p.images),
+              description: cleanDescription,
+              contents: p.contents || undefined,
+              parentId,
+            };
+          });
 
           // Deduplicate products by lowercase name so duplicates in database never double up
           const mapByName = new Map<string, Product>();
@@ -4530,6 +4693,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
                 contents: p.contents || existing.contents,
                 nameTamil: p.nameTamil || existing.nameTamil,
                 nameSinhala: p.nameSinhala || existing.nameSinhala,
+                parentId: p.parentId ?? existing.parentId,
               });
             }
           }
@@ -4659,6 +4823,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
 
   const addProduct = async (data: ProductFormData) => {
     const tempId = Date.now();
+    const encodedDesc = encodeProductDescription(data.description, data.parentId);
     const newProduct: Product = {
       id: tempId,
       name: data.name.trim(),
@@ -4671,6 +4836,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       images: data.images ?? [],
       description: data.description?.trim() || undefined,
       contents: data.contents?.trim() || undefined,
+      parentId: data.parentId || undefined,
     };
     setProducts((prev) => [...prev, newProduct]);
     addToast("success", `Sweet "${data.name}" added`);
@@ -4686,7 +4852,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
           active: data.active,
           image_url: data.imageUrl?.trim() || null,
           images: data.images && data.images.length > 0 ? data.images : null,
-          description: data.description?.trim() || null,
+          description: encodedDesc,
           contents: data.contents?.trim() || null,
         }).select().single();
 
@@ -4698,7 +4864,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
             price: Number(data.price),
             active: data.active,
             image_url: data.imageUrl?.trim() || null,
-            description: data.description?.trim() || null,
+            description: encodedDesc,
           }).select().single();
           inserted = fallback.data;
           error = fallback.error;
@@ -4725,6 +4891,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       }
     });
 
+    const encodedDesc = encodeProductDescription(data.description, data.parentId);
     const updatedProduct: Product = {
       id,
       name: data.name.trim(),
@@ -4737,6 +4904,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       images: data.images ?? [],
       description: data.description?.trim() || undefined,
       contents: data.contents?.trim() || undefined,
+      parentId: data.parentId || undefined,
     };
     setProducts((prev) => prev.map((p) => (p.id === id ? updatedProduct : p)));
     addToast("success", `Sweet "${data.name}" updated`);
@@ -4752,7 +4920,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
           active: data.active,
           image_url: data.imageUrl?.trim() || null,
           images: data.images && data.images.length > 0 ? data.images : null,
-          description: data.description?.trim() || null,
+          description: encodedDesc,
           contents: data.contents?.trim() || null,
         }).eq("id", id);
 
@@ -4764,7 +4932,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
             price: Number(data.price),
             active: data.active,
             image_url: data.imageUrl?.trim() || null,
-            description: data.description?.trim() || null,
+            description: encodedDesc,
           }).eq("id", id);
           error = fallback.error;
         }
@@ -4777,6 +4945,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
   const deleteProduct = async (id: number) => {
     const prevProducts = [...products];
     const target = products.find((p) => p.id === id);
+    const orphanedChildren = products.filter((p) => p.parentId === id);
 
     // Delete main & gallery images from Cloudinary storage to save quota
     if (target?.imageUrl) {
@@ -4786,12 +4955,28 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       if (imgUrl) deleteCloudinaryImage(imgUrl);
     });
 
-    setProducts((prev) => prev.filter((p) => p.id !== id));
+    // Promote any child sub-products back to standalone Main Products so none are orphaned
+    setProducts((prev) =>
+      prev
+        .filter((p) => p.id !== id)
+        .map((p) => (p.parentId === id ? { ...p, parentId: undefined } : p))
+    );
     addToast("info", `Deleted "${target?.name ?? "Sweet"}"`);
     const client = getSupabase();
     if (client) {
-      try { const { error } = await client.from("products").delete().eq("id", id); if (error) throw error; }
-      catch (err: any) { addToast("error", `Supabase delete failed: ${err.message}`); setProducts(prevProducts); }
+      try {
+        const { error } = await client.from("products").delete().eq("id", id);
+        if (error) throw error;
+        for (const child of orphanedChildren) {
+          await client
+            .from("products")
+            .update({ description: encodeProductDescription(child.description, null) })
+            .eq("id", child.id);
+        }
+      } catch (err: any) {
+        addToast("error", `Supabase delete failed: ${err.message}`);
+        setProducts(prevProducts);
+      }
     }
   };
 
