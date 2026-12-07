@@ -76,6 +76,13 @@ export type OrderItem = {
   rate?: number;
 };
 
+export type PaymentEntry = {
+  id: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  note?: string;
+};
+
 export type Order = {
   id: string;
   date: string;
@@ -92,6 +99,7 @@ export type Order = {
   address?: string;
   amountPaid?: number;
   paymentStatus?: "Unpaid" | "Partial" | "Paid";
+  paymentHistory?: PaymentEntry[];
 };
 
 // --- Constants ---
@@ -207,23 +215,48 @@ export const getOrderTotalPcs = (o: Order, products?: Product[]): number => {
 // if the Supabase table doesn't have dedicated columns yet.
 const DHUNIYA_TAG_REGEX = /<!--DHUNIYA_DATA:([\s\S]*?)-->/;
 
-export const encodeDhuniyaData = (meta: { items?: OrderItem[]; amountPaid?: number; paymentStatus?: string }): string => {
+export const encodeDhuniyaData = (meta: {
+  items?: OrderItem[];
+  amountPaid?: number;
+  paymentStatus?: string;
+  paymentHistory?: PaymentEntry[];
+}): string => {
   return `<!--DHUNIYA_DATA:${JSON.stringify(meta)}-->`;
 };
 
-export const parseDhuniyaData = (notes?: string | null): { cleanNotes?: string; hasTag: boolean; items?: OrderItem[]; amountPaid?: number; paymentStatus?: "Unpaid" | "Partial" | "Paid" } => {
+export const parseDhuniyaData = (
+  notes?: string | null
+): {
+  cleanNotes?: string;
+  hasTag: boolean;
+  items?: OrderItem[];
+  amountPaid?: number;
+  paymentStatus?: "Unpaid" | "Partial" | "Paid";
+  paymentHistory?: PaymentEntry[];
+} => {
   if (!notes) return { hasTag: false };
   const match = notes.match(DHUNIYA_TAG_REGEX);
   if (!match) return { cleanNotes: notes.trim() || undefined, hasTag: false };
   const cleanNotes = notes.replace(DHUNIYA_TAG_REGEX, "").trim() || undefined;
   try {
     const parsed = JSON.parse(match[1]);
+    const rawHistory = Array.isArray(parsed.paymentHistory)
+      ? parsed.paymentHistory
+          .map((p: any, idx: number) => ({
+            id: String(p?.id || `pay-${idx + 1}`),
+            amount: Number(p?.amount) || 0,
+            date: typeof p?.date === "string" && p.date.trim() ? p.date.trim() : "",
+            note: typeof p?.note === "string" && p.note.trim() ? p.note.trim() : undefined,
+          }))
+          .filter((p: PaymentEntry) => p.amount > 0)
+      : undefined;
     return {
       cleanNotes,
       hasTag: true,
       items: parsed.items,
       amountPaid: parsed.amountPaid != null ? Number(parsed.amountPaid) : undefined,
       paymentStatus: parsed.paymentStatus,
+      paymentHistory: rawHistory,
     };
   } catch {
     return { cleanNotes, hasTag: true };
@@ -700,10 +733,10 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
   ctx.font = "14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
   ctx.fillText("Mobile: 0756656135 · 138, France City, Maruthamunai", 48, 112);
 
-  // Bill Badge on top right
+  // Bill Badge + Printing Date on top right
   ctx.fillStyle = "#fef3c7";
   ctx.beginPath();
-  ctx.roundRect(width - 240, 36, 192, 34, 8);
+  ctx.roundRect(width - 240, 32, 192, 34, 8);
   ctx.fill();
   ctx.strokeStyle = "#fde68a";
   ctx.lineWidth = 1;
@@ -712,7 +745,15 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
   ctx.fillStyle = "#92400e";
   ctx.font = "bold 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText("CUSTOMER INVOICE", width - 240 + 96, 58);
+  ctx.fillText("CUSTOMER INVOICE", width - 240 + 96, 54);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  ctx.fillText("PRINTED DATE", width - 48, 88);
+  ctx.fillStyle = "#334155";
+  ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  ctx.fillText(dateLabel(getTodayStr()), width - 48, 108);
   ctx.textAlign = "left";
 
   // Divider
@@ -723,18 +764,27 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
   ctx.lineTo(width - 48, 134);
   ctx.stroke();
 
-  // Customer & Bill Date (Only customer name & today's date)
+  // Customer Name + Ordered Date & Handover Date
   ctx.fillStyle = "#94a3b8";
   ctx.font = "bold 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
   ctx.fillText("CUSTOMER NAME", 48, 162);
-  ctx.fillText("BILL DATE", width - 240, 162);
+
+  ctx.textAlign = "right";
+  ctx.fillText("ORDERED DATE", width - 220, 162);
+  ctx.fillText("HANDOVER DATE", width - 48, 162);
+  ctx.textAlign = "left";
 
   ctx.fillStyle = "#0f172a";
   ctx.font = "bold 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
   ctx.fillText(order.customer, 48, 192);
 
-  ctx.font = "bold 18px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText(dateLabel(getTodayStr()), width - 240, 192);
+  ctx.textAlign = "right";
+  ctx.font = "bold 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  ctx.fillStyle = "#334155";
+  ctx.fillText(dateLabel(order.date) || "—", width - 220, 192);
+  ctx.fillStyle = "#b45309";
+  ctx.fillText(dateLabel(order.deliveryDate) || "—", width - 48, 192);
+  ctx.textAlign = "left";
 
   let currentY = 216;
   if (cleanNotes) {
@@ -1081,7 +1131,8 @@ function Invoice({ order, products, customers, onClose }: {
           : `Total Amount: ${money(total)}`;
 
       const discountLine = discountAmount > 0 ? `\nActual Total: ${money(actualTotal)}\nDiscount: - ${money(discountAmount)}` : "";
-      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\nDate: ${dateLabel(getTodayStr())}${discountLine}\nTotal: ${money(total)}\n${paymentLine}\n\nThank you for your order!`;
+      const dateSummary = `Ordered: ${dateLabel(order.date) || "—"} | Handover: ${dateLabel(order.deliveryDate) || "—"}`;
+      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\n${dateSummary}\nPrinted: ${dateLabel(getTodayStr())}${discountLine}\nTotal: ${money(total)}\n${paymentLine}\n\nThank you for your order!`;
       const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
       window.open(waUrl, "_blank", "noopener,noreferrer");
 
@@ -1204,11 +1255,23 @@ function Invoice({ order, products, customers, onClose }: {
           </div>
         )}
 
-        {/* Clean Bill Content (Only Customer Name, Today's Date, Sweets Table, and Bill Total) */}
+        {/* Clean Bill Content (Top Printed Date, Customer Name, Ordered & Handover Dates, Sweets Table, and Totals) */}
         <article className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-          {/* Customer & Date Line (NO phone, NO address, NO handover schedule, NO status) */}
-          <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-3">
-            <div className="min-w-0">
+          {/* Top Bill Header with Printing Date */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/60 px-3.5 py-2.5">
+            <div>
+              <p className="text-xs sm:text-sm font-black tracking-wide text-amber-950">DUNIYA PRODUCTS</p>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-700">Customer Invoice</p>
+            </div>
+            <div className="text-right">
+              <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-400">Printed Date</span>
+              <span className="text-xs sm:text-sm font-bold text-slate-800">{dateLabel(getTodayStr())}</span>
+            </div>
+          </div>
+
+          {/* Customer Name + Ordered & Handover Dates */}
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 border-b border-slate-200 pb-3.5">
+            <div className="min-w-0 flex-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Customer Name</span>
               <h3 className="text-lg sm:text-xl font-black text-slate-900 truncate leading-tight">{order.customer}</h3>
               {order.notes && parseDhuniyaData(order.notes).cleanNotes && (
@@ -1218,9 +1281,15 @@ function Invoice({ order, products, customers, onClose }: {
               )}
             </div>
 
-            <div className="text-right shrink-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Date</span>
-              <p className="text-sm sm:text-base font-extrabold text-slate-900">{dateLabel(getTodayStr())}</p>
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:gap-5 shrink-0">
+              <div className="rounded-lg sm:rounded-none border sm:border-0 border-slate-200 bg-slate-50 sm:bg-transparent px-2.5 py-1.5 sm:p-0 sm:text-right">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Ordered Date</span>
+                <p className="text-xs sm:text-sm font-extrabold text-slate-800">{dateLabel(order.date) || "—"}</p>
+              </div>
+              <div className="rounded-lg sm:rounded-none border sm:border-0 border-amber-200 bg-amber-50/70 sm:bg-transparent px-2.5 py-1.5 sm:p-0 sm:text-right">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-700 sm:text-slate-400">Handover Date</span>
+                <p className="text-xs sm:text-sm font-extrabold text-amber-800 sm:text-amber-700">{dateLabel(order.deliveryDate) || "—"}</p>
+              </div>
             </div>
           </div>
 
@@ -2585,29 +2654,151 @@ function PaymentModal({
 }: {
   order: Order;
   products: Product[];
-  onSave: (orderId: string, amountPaid: number) => void;
+  onSave: (orderId: string, paymentHistory: PaymentEntry[]) => void;
   onClose: () => void;
 }) {
   useModalBackHandler(true, onClose);
   const total = getOrderTotal(order, products);
-  const [amountPaid, setAmountPaid] = useState<string>(
-    order.amountPaid !== undefined ? String(order.amountPaid) : ""
-  );
+  const todayStr = getTodayStr();
 
-  const numPaid = Math.max(0, Number(amountPaid) || 0);
-  const balance = Math.max(0, total - numPaid);
-  const isFullyPaid = numPaid >= total && total > 0;
+  const [history, setHistory] = useState<PaymentEntry[]>(() => {
+    if (order.paymentHistory && order.paymentHistory.length > 0) {
+      return order.paymentHistory.map((p) => ({ ...p }));
+    }
+    if ((order.amountPaid ?? 0) > 0) {
+      return [
+        {
+          id: `legacy-${order.id}`,
+          amount: Number(order.amountPaid),
+          date: order.date || todayStr,
+          note: "Recorded payment",
+        },
+      ];
+    }
+    return [];
+  });
+
+  const [newAmount, setNewAmount] = useState<string>("");
+  const [newDate, setNewDate] = useState<string>(todayStr);
+  const [newNote, setNewNote] = useState<string>("");
+  const [formError, setFormError] = useState<string>("");
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editAmount, setEditAmount] = useState<string>("");
+  const [editDate, setEditDate] = useState<string>(todayStr);
+  const [editNote, setEditNote] = useState<string>("");
+
+  const totalPaidFromHistory = history.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
+  const pendingInputAmount = Math.max(0, Number(newAmount) || 0);
+  const previewPaid = totalPaidFromHistory + pendingInputAmount;
+  const balance = Math.max(0, total - totalPaidFromHistory);
+  const previewBalance = Math.max(0, total - previewPaid);
+  const isFullyPaid = previewPaid >= total && total > 0;
+
+  const makeEntryId = () => `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+  const handleAddEntry = () => {
+    const amt = Number(newAmount);
+    if (!amt || amt <= 0) {
+      setFormError("Enter a valid payment amount greater than 0");
+      return;
+    }
+    const entry: PaymentEntry = {
+      id: makeEntryId(),
+      amount: amt,
+      date: newDate || todayStr,
+      note: newNote.trim() || undefined,
+    };
+    setHistory((prev) => [...prev, entry]);
+    setNewAmount("");
+    setNewDate(todayStr);
+    setNewNote("");
+    setFormError("");
+  };
+
+  const handlePayRemainingNow = () => {
+    if (balance <= 0) return;
+    setHistory((prev) => [
+      ...prev,
+      {
+        id: makeEntryId(),
+        amount: balance,
+        date: todayStr,
+        note: "Balance settled",
+      },
+    ]);
+    setNewAmount("");
+    setFormError("");
+  };
+
+  const startEditEntry = (entry: PaymentEntry) => {
+    setEditingId(entry.id);
+    setEditAmount(String(entry.amount));
+    setEditDate(entry.date || todayStr);
+    setEditNote(entry.note || "");
+  };
+
+  const saveEditEntry = (id: string) => {
+    const amt = Number(editAmount);
+    if (!amt || amt <= 0) return;
+    setHistory((prev) =>
+      prev.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              amount: amt,
+              date: editDate || todayStr,
+              note: editNote.trim() || undefined,
+            }
+          : entry
+      )
+    );
+    setEditingId(null);
+  };
+
+  const deleteEntry = (id: string) => {
+    setHistory((prev) => prev.filter((entry) => entry.id !== id));
+    if (editingId === id) setEditingId(null);
+  };
 
   const handleSave = () => {
-    onSave(order.id, numPaid);
+    let nextHistory = [...history];
+
+    if (editingId) {
+      const editedAmt = Number(editAmount);
+      if (editedAmt > 0) {
+        nextHistory = nextHistory.map((entry) =>
+          entry.id === editingId
+            ? {
+                ...entry,
+                amount: editedAmt,
+                date: editDate || todayStr,
+                note: editNote.trim() || undefined,
+              }
+            : entry
+        );
+      }
+    }
+
+    const typedAmt = Number(newAmount);
+    if (typedAmt > 0) {
+      nextHistory.push({
+        id: makeEntryId(),
+        amount: typedAmt,
+        date: newDate || todayStr,
+        note: newNote.trim() || undefined,
+      });
+    }
+
+    onSave(order.id, nextHistory);
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4 flex items-center justify-center">
-      <div className="my-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5 bg-slate-50">
-          <div>
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-2.5 sm:p-4 flex items-center justify-center">
+      <div className="my-auto w-full max-w-lg max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between border-b border-slate-200 px-4 py-3.5 bg-slate-50">
+          <div className="min-w-0 flex-1 pr-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600">Manage Order Payment</span>
             <h3 className="text-base font-bold text-slate-900 truncate">{order.customer}</h3>
           </div>
@@ -2616,83 +2807,256 @@ function PaymentModal({
           </button>
         </div>
 
-        <div className="p-4 sm:p-5 space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
-            <div className="flex justify-between items-center text-xs">
-              <span className="text-slate-500">Total Order Amount:</span>
-              <span className="text-base font-black text-slate-900">{money(total)}</span>
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Order Total</p>
+              <p className="text-sm sm:text-base font-black text-slate-900 truncate">{money(total)}</p>
             </div>
-            <div className="flex justify-between items-center text-xs pt-1 border-t border-slate-200/80">
-              <span className="text-slate-500">Current Payment:</span>
-              <PaymentBadge amountPaid={order.amountPaid ?? 0} total={total} />
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-2.5 py-2">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Total Paid</p>
+              <p className="text-sm sm:text-base font-black text-emerald-800 truncate">{money(previewPaid)}</p>
+            </div>
+            <div className={`rounded-xl border px-2.5 py-2 ${
+              isFullyPaid
+                ? "border-emerald-300 bg-emerald-100/70"
+                : previewBalance > 0
+                ? "border-amber-200 bg-amber-50/80"
+                : "border-slate-200 bg-slate-50"
+            }`}>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                {isFullyPaid ? "Status" : "Balance Due"}
+              </p>
+              <p className={`text-sm sm:text-base font-black truncate ${isFullyPaid ? "text-emerald-800" : "text-amber-800"}`}>
+                {isFullyPaid ? "Paid Full" : money(previewBalance)}
+              </p>
             </div>
           </div>
 
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setAmountPaid(String(total))}
-              className="flex-1 rounded-xl bg-emerald-50 border border-emerald-300 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition-colors shadow-2xs"
-            >
-              ✓ Mark Fully Paid ({money(total)})
-            </button>
-            <button
-              type="button"
-              onClick={() => setAmountPaid("0")}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
-            >
-              Reset
-            </button>
-          </div>
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                <Plus className="size-3.5 text-amber-700" />
+                Record New Payment
+              </span>
+              {balance > 0 && (
+                <button
+                  type="button"
+                  onClick={handlePayRemainingNow}
+                  className="rounded-full bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 px-2.5 py-1 text-[11px] font-bold text-emerald-800 transition-colors"
+                >
+                  ✓ Pay Balance ({money(balance)})
+                </button>
+              )}
+            </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Advance Paid by Customer (Rs.)
-            </label>
-            <div className="relative">
-              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rs.</span>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div className="sm:col-span-5">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Amount (Rs.) *
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rs.</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="50"
+                    value={newAmount}
+                    onChange={(e) => {
+                      setNewAmount(e.target.value.replace(/-/g, ""));
+                      if (formError) setFormError("");
+                    }}
+                    placeholder="e.g. 500"
+                    className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm font-bold text-slate-900 outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-500/20"
+                  />
+                </div>
+              </div>
+
+              <div className="sm:col-span-4">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Date
+                </label>
+                <input
+                  type="date"
+                  value={newDate}
+                  onChange={(e) => setNewDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-500/20"
+                />
+              </div>
+
+              <div className="sm:col-span-3 flex items-end">
+                <button
+                  type="button"
+                  onClick={handleAddEntry}
+                  className="w-full rounded-xl bg-slate-900 hover:bg-slate-800 px-3 py-2 text-xs font-bold text-white transition-colors shadow-2xs flex items-center justify-center gap-1"
+                >
+                  <Plus className="size-3.5" />
+                  <span>Add</span>
+                </button>
+              </div>
+            </div>
+
+            <div>
               <input
-                type="number"
-                min="0"
-                step="50"
-                value={amountPaid}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/-/g, "");
-                  setAmountPaid(val);
-                }}
-                placeholder="0"
-                className="w-full rounded-xl border border-slate-300 pl-10 pr-3.5 py-2.5 text-base font-bold text-slate-900 outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-500/20"
+                type="text"
+                value={newNote}
+                onChange={(e) => setNewNote(e.target.value)}
+                placeholder="Optional note (e.g. Cash, Bank transfer, Advance...)"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 placeholder:text-slate-400 outline-none focus:border-amber-600"
               />
             </div>
+
+            {formError && <p className="text-xs font-semibold text-rose-600">{formError}</p>}
+            {pendingInputAmount > 0 && (
+              <p className="text-[11px] font-medium text-amber-800">
+                Click <strong>+ Add</strong> to enter another payment, or click <strong>Save Payment</strong> below to record {money(pendingInputAmount)}.
+              </p>
+            )}
           </div>
 
-          <div className={`rounded-xl border p-3 flex items-center justify-between transition-colors ${
-            isFullyPaid
-              ? "bg-emerald-50 border-emerald-200"
-              : numPaid > 0
-              ? "bg-amber-50 border-amber-200"
-              : "bg-slate-50 border-slate-200"
-          }`}>
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                {isFullyPaid ? "Payment Status" : "Remaining Balance Due"}
-              </p>
-              <p className={`text-sm font-black ${isFullyPaid ? "text-emerald-700" : "text-amber-800"}`}>
-                {isFullyPaid ? "✓ PAID IN FULL" : money(balance)}
-              </p>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                Payment History ({history.length})
+              </span>
+              {history.length > 0 && (
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Recorded Total: <strong className="text-slate-900">{money(totalPaidFromHistory)}</strong>
+                </span>
+              )}
             </div>
-            {isFullyPaid && <CheckCircle2 className="size-5 text-emerald-600" />}
+
+            {history.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 py-5 px-4 text-center">
+                <p className="text-xs font-medium text-slate-500">
+                  No payments recorded yet. Enter an amount above with today&apos;s date to record the first payment.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {history.map((entry, idx) => {
+                  const isEditingThis = editingId === entry.id;
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`rounded-xl border p-3 transition-all ${
+                        isEditingThis
+                          ? "border-amber-400 bg-amber-50/50 shadow-xs"
+                          : "border-slate-200 bg-white hover:border-slate-300"
+                      }`}
+                    >
+                      {isEditingThis ? (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                              Editing Payment #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 mb-1">Amount (Rs.)</label>
+                              <input
+                                type="number"
+                                min="1"
+                                step="50"
+                                value={editAmount}
+                                onChange={(e) => setEditAmount(e.target.value.replace(/-/g, ""))}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-bold text-slate-900 outline-none focus:border-amber-600"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 mb-1">Payment Date</label>
+                              <input
+                                type="date"
+                                value={editDate}
+                                onChange={(e) => setEditDate(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-amber-600"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              type="text"
+                              value={editNote}
+                              onChange={(e) => setEditNote(e.target.value)}
+                              placeholder="Optional note..."
+                              className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none focus:border-amber-600"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => saveEditEntry(entry.id)}
+                              disabled={!editAmount || Number(editAmount) <= 0}
+                              className="rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 px-3 py-1.5 text-xs font-bold text-white transition-colors"
+                            >
+                              Done
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center rounded-md bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                #{idx + 1}
+                              </span>
+                              <span className="text-sm font-black text-emerald-700">
+                                {money(entry.amount)}
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                                <Calendar className="size-3 text-slate-400" />
+                                {dateLabel(entry.date) || entry.date || "—"}
+                              </span>
+                            </div>
+                            {entry.note && (
+                              <p className="mt-0.5 text-[11px] text-slate-500 truncate">{entry.note}</p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditEntry(entry)}
+                              className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:border-amber-300 p-1.5 text-slate-600 hover:text-amber-700 transition-colors"
+                              title="Edit payment"
+                            >
+                              <Edit2 className="size-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteEntry(entry.id)}
+                              className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-rose-50 hover:border-rose-300 p-1.5 text-slate-500 hover:text-rose-600 transition-colors"
+                              title="Remove payment"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="flex gap-2.5 border-t border-slate-200 px-4 py-3 bg-slate-50">
+        <div className="shrink-0 flex gap-2.5 border-t border-slate-200 px-4 py-3 bg-slate-50">
           <button
+            type="button"
             onClick={onClose}
             className="flex-1 rounded-xl border border-slate-300 py-2.5 text-xs font-semibold text-slate-700 hover:bg-white transition-colors"
           >
             Cancel
           </button>
           <button
+            type="button"
             onClick={handleSave}
             className="flex-1 rounded-xl bg-amber-600 py-2.5 text-xs font-bold text-white hover:bg-amber-700 transition-colors shadow-xs"
           >
@@ -3536,7 +3900,7 @@ function getGroupHeaderStyle(key: string) {
 
 function OrdersPage({ orders, products, customers = [], initialCustomer = null, onClearInitialCustomer, onAdd, onEdit, onDelete, onStatusChange, onGenerate, onUpdatePayment, initialProductFilter = null, onClearProductFilter, onOpenSidebar }: {
   orders: Order[]; products: Product[]; customers?: (Customer | string)[]; initialCustomer?: string | null; onClearInitialCustomer?: () => void; onAdd: (data: OrderFormData) => void; onEdit: (id: string, data: OrderFormData) => void;
-  onDelete: (id: string) => void; onStatusChange: (id: string, status: string) => void; onGenerate: (order: Order) => void; onUpdatePayment: (orderId: string, amount: number) => void;
+  onDelete: (id: string) => void; onStatusChange: (id: string, status: string) => void; onGenerate: (order: Order) => void; onUpdatePayment: (orderId: string, paymentHistory: PaymentEntry[]) => void;
   initialProductFilter?: number | null; onClearProductFilter?: () => void; onOpenSidebar?: () => void;
 }) {
   const [showModal, setShowModal] = useState(false);
@@ -3946,8 +4310,8 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
         <PaymentModal
           order={paymentOrder}
           products={products}
-          onSave={(orderId, amount) => {
-            onUpdatePayment(orderId, amount);
+          onSave={(orderId, history) => {
+            onUpdatePayment(orderId, history);
             setPaymentOrder(null);
           }}
           onClose={() => setPaymentOrder(null)}
@@ -4987,9 +5351,16 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
               }];
             }
 
-            const amountPaid = o.amount_paid != null
-              ? Number(o.amount_paid)
-              : (parsedMeta.amountPaid != null ? Number(parsedMeta.amountPaid) : 0);
+            const parsedHistory = parsedMeta.paymentHistory;
+            const historySum = parsedHistory && parsedHistory.length > 0
+              ? parsedHistory.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0)
+              : undefined;
+
+            const amountPaid = historySum != null
+              ? historySum
+              : (o.amount_paid != null
+                ? Number(o.amount_paid)
+                : (parsedMeta.amountPaid != null ? Number(parsedMeta.amountPaid) : 0));
 
             const paymentStatus = (o.payment_status
               || parsedMeta.paymentStatus
@@ -5012,6 +5383,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
               address: o.address || undefined,
               amountPaid,
               paymentStatus,
+              paymentHistory: parsedHistory,
             };
           });
         }
@@ -5425,6 +5797,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       status: current?.status ?? "Pending",
       amountPaid: prevAmountPaid,
       paymentStatus: newPaymentStatus,
+      paymentHistory: current?.paymentHistory,
     };
     setOrders((prev) => prev.map((o) => (o.id === id ? updatedOrder : o)));
 
@@ -5486,6 +5859,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
         items: updatedOrder.items,
         amountPaid: updatedOrder.amountPaid ?? 0,
         paymentStatus: updatedOrder.paymentStatus ?? "Unpaid",
+        paymentHistory: current?.paymentHistory,
       });
       const combinedNotes = cleanExistingNote ? `${cleanExistingNote}\n${metaTag}` : metaTag;
 
@@ -5669,50 +6043,62 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
     }
   };
 
-  const updatePayment = async (id: string, amountPaid: number) => {
+  const updatePayment = async (id: string, paymentHistory: PaymentEntry[]) => {
     const prevOrders = [...orders];
     const target = orders.find((o) => o.id === id);
     if (!target) return;
+
+    const cleanHistory = paymentHistory
+      .map((entry) => ({
+        id: entry.id || `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        amount: Math.max(0, Number(entry.amount) || 0),
+        date: entry.date || getTodayStr(),
+        note: entry.note?.trim() || undefined,
+      }))
+      .filter((entry) => entry.amount > 0);
+
+    const amountPaid = cleanHistory.reduce((sum, entry) => sum + entry.amount, 0);
     const total = getOrderTotal(target, products);
     const paymentStatus: Order["paymentStatus"] =
       amountPaid >= total && total > 0 ? "Paid" : amountPaid > 0 ? "Partial" : "Unpaid";
 
     const updatedOrders = orders.map((o) =>
-      o.id === id ? { ...o, amountPaid, paymentStatus } : o
+      o.id === id ? { ...o, amountPaid, paymentStatus, paymentHistory: cleanHistory } : o
     );
     setOrders(updatedOrders);
 
     const client = getSupabase();
     if (!client) {
-      addToast("success", `Payment of ${money(amountPaid)} recorded for ${target.customer}`);
+      addToast("success", `Payment total updated to ${money(amountPaid)} for ${target.customer}`);
       return;
     }
 
     try {
-      // 1. Try updating direct columns in Supabase
+      const cleanNote = parseDhuniyaData(target.notes).cleanNotes || "";
+      const metaTag = encodeDhuniyaData({
+        items: target.items,
+        amountPaid,
+        paymentStatus,
+        paymentHistory: cleanHistory,
+      });
+      const combinedNotes = cleanNote ? `${cleanNote}\n${metaTag}` : metaTag;
+
       let { error } = await client
         .from("orders")
         .update({
           amount_paid: amountPaid,
           payment_status: paymentStatus,
+          notes: combinedNotes,
         })
         .eq("id", id);
 
-      // 2. Fallback: if columns don't exist yet, save payment info in notes
       if (error && (error.message?.includes("column") || error.code === "PGRST204")) {
-        const cleanNote = parseDhuniyaData(target.notes).cleanNotes || "";
-        const metaTag = encodeDhuniyaData({
-          items: target.items,
-          amountPaid,
-          paymentStatus,
-        });
-        const combinedNotes = cleanNote ? `${cleanNote}\n${metaTag}` : metaTag;
         const fb = await client.from("orders").update({ notes: combinedNotes }).eq("id", id);
         error = fb.error;
       }
 
       if (error) throw error;
-      addToast("success", `Payment of ${money(amountPaid)} recorded for ${target.customer}`);
+      addToast("success", `Payment updated (${money(amountPaid)} total) for ${target.customer}`);
     } catch (err: any) {
       setOrders(prevOrders);
       addToast("error", `Failed to record payment: ${err.message || "Database error"}`);
