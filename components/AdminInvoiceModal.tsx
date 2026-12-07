@@ -486,19 +486,7 @@ export default function AdminInvoiceModal({
         document.body.removeChild(a);
       }
 
-      const amtPaid = order.amountPaid ?? 0;
-      const balance = Math.max(0, total - amtPaid);
-      const paymentLine =
-        amtPaid >= total && total > 0
-          ? "Status: Paid in Full"
-          : amtPaid > 0
-          ? `Advance Paid: ${money(amtPaid)} | Balance Due: ${money(balance)}`
-          : `Total Amount: ${money(total)}`;
-
-      const discountLine =
-        discountAmount > 0 ? `\nActual Total: ${money(actualTotal)}\nDiscount: - ${money(discountAmount)}` : "";
-      const dateSummary = `Ordered: ${dateLabel(order.date) || "—"} | Handover: ${dateLabel(order.deliveryDate) || "—"}`;
-      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\n${dateSummary}\nPrinted: ${dateLabel(getTodayStr())}${discountLine}\nTotal: ${money(total)}\n${paymentLine}\n\nThank you for your order!`;
+      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\nDate: ${dateLabel(getTodayStr())}\nFinal Bill: ${money(total)}\n\nThank you for your order!`;
       const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
       window.open(waUrl, "_blank", "noopener,noreferrer");
 
