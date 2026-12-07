@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { getSupabase } from "@/lib/supabase";
 import { optimizeImageUrl } from "@/lib/cloudinary";
 import { parseImagesList, parseProductMeta } from "@/lib/productMeta";
+import { readPublicCatalogCache, writePublicCatalogCache } from "@/lib/publicCatalogCache";
 import {
   ArrowLeft,
   Phone,
@@ -49,16 +50,29 @@ export default function SweetDetailPage() {
   const [imgErr, setImgErr] = useState<Record<number, boolean>>({});
   const [isZoomed, setIsZoomed] = useState(false);
 
-  const loadData = async () => {
-    setLoading(true);
+  const applyProductsList = (items: Product[]) => {
+    const uniqueMap = new Map<string, Product>();
+    for (const item of items) {
+      const key = item.name.trim().toLowerCase();
+      if (!uniqueMap.has(key)) uniqueMap.set(key, item);
+    }
+    const uniqueProducts = Array.from(uniqueMap.values());
+    setAllProducts(uniqueProducts);
 
-    // Purge legacy cache keys if any exist in the browser
-    try {
-      localStorage.removeItem("dhuniya_products");
-      localStorage.removeItem("dhuniya_orders");
-      localStorage.removeItem("dhuniya_customers");
-      localStorage.removeItem("dhuniya_customers_v2");
-    } catch {}
+    const requested = items.find((p) => p.id === productId) || null;
+    if (requested?.parentId) {
+      const parentMain = items.find((p) => p.id === requested.parentId) || null;
+      setProduct(parentMain ?? requested);
+      setSelectedVariantId(requested.id);
+    } else {
+      setProduct(requested);
+      setSelectedVariantId(requested?.id ?? null);
+    }
+    return uniqueProducts;
+  };
+
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
 
     // Fetch live data directly from Supabase
     try {
@@ -88,39 +102,29 @@ export default function SweetDetailPage() {
               parentId,
             };
           });
-          // Deduplicate by name while keeping direct lookup for requested productId
-          const uniqueMap = new Map<string, Product>();
-          for (const item of mapped) {
-            const key = item.name.trim().toLowerCase();
-            if (!uniqueMap.has(key)) uniqueMap.set(key, item);
-          }
-          const uniqueProducts = Array.from(uniqueMap.values());
-          setAllProducts(uniqueProducts);
-
-          const requested = mapped.find((p) => p.id === productId) || null;
-          if (requested?.parentId) {
-            const parentMain = mapped.find((p) => p.id === requested.parentId) || null;
-            setProduct(parentMain ?? requested);
-            setSelectedVariantId(requested.id);
-          } else {
-            setProduct(requested);
-            setSelectedVariantId(requested?.id ?? null);
-          }
-        } else {
+          const uniqueProducts = applyProductsList(mapped);
+          writePublicCatalogCache(uniqueProducts);
+        } else if (!silent) {
           setProduct(null);
         }
       }
     } catch (err) {
       console.error("Error loading sweet details from database:", err);
-      setProduct(null);
+      if (!silent) setProduct(null);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (productId) {
-      loadData();
+    if (!productId) return;
+    const cached = readPublicCatalogCache();
+    if (cached && cached.some((p) => p.id === productId)) {
+      applyProductsList(cached);
+      setLoading(false);
+      loadData(true);
+    } else {
+      loadData(false);
     }
   }, [productId]);
 

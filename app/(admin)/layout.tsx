@@ -13,6 +13,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   useEffect(() => {
     let isMounted = true;
+    let authSubscription: { unsubscribe: () => void } | undefined;
 
     async function checkAuth() {
       const client = getSupabase();
@@ -45,7 +46,28 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         setChecking(false);
       }
 
-      // 2. Validate token integrity in background
+      // 2. Listen for logout or session expiry (attached cleanly outside unmount leak)
+      const {
+        data: { subscription },
+      } = client.auth.onAuthStateChange((event, nextSession) => {
+        if (event === "SIGNED_OUT" || !nextSession) {
+          if (isMounted) {
+            setIsAuthenticated(false);
+            router.replace("/login");
+          }
+        } else if (nextSession?.user) {
+          if (isMounted) {
+            setIsAuthenticated(true);
+          }
+        }
+      });
+      if (!isMounted) {
+        subscription.unsubscribe();
+      } else {
+        authSubscription = subscription;
+      }
+
+      // 3. Validate token integrity in background
       try {
         const {
           data: { user },
@@ -61,30 +83,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       } catch {
         // Network glitch; keep local authenticated state
       }
-
-      // 3. Listen for logout or session expiry
-      const {
-        data: { subscription },
-      } = client.auth.onAuthStateChange((event, session) => {
-        if (event === "SIGNED_OUT" || !session) {
-          if (isMounted) {
-            setIsAuthenticated(false);
-            router.replace("/login");
-          }
-        } else if (session?.user) {
-          if (isMounted) {
-            setIsAuthenticated(true);
-          }
-        }
-      });
-
-      return () => subscription.unsubscribe();
     }
 
     checkAuth();
 
     return () => {
       isMounted = false;
+      authSubscription?.unsubscribe();
     };
   }, [router]);
 

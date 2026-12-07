@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { getSupabase } from "@/lib/supabase";
 import { optimizeImageUrl } from "@/lib/cloudinary";
 import { parseImagesList, parseProductMeta } from "@/lib/productMeta";
+import { readPublicCatalogCache, writePublicCatalogCache } from "@/lib/publicCatalogCache";
 import {
   Sparkles,
   MapPin,
@@ -370,16 +371,18 @@ export default function PublicPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
 
-  const loadProducts = async () => {
-    setLoading(true);
+  const loadProducts = async (silent = false) => {
+    if (!silent) setLoading(true);
     setLoadError(false);
 
-    // Purge any legacy localStorage cache keys so only live Supabase data is ever used
+    // Purge legacy localStorage cache keys if present
     try {
-      localStorage.removeItem("dhuniya_products");
-      localStorage.removeItem("dhuniya_orders");
-      localStorage.removeItem("dhuniya_customers");
-      localStorage.removeItem("dhuniya_customers_v2");
+      if (localStorage.getItem("dhuniya_products")) {
+        localStorage.removeItem("dhuniya_products");
+        localStorage.removeItem("dhuniya_orders");
+        localStorage.removeItem("dhuniya_customers");
+        localStorage.removeItem("dhuniya_customers_v2");
+      }
     } catch {}
 
     // Fetch fresh real data purely from Supabase
@@ -436,20 +439,28 @@ export default function PublicPage() {
         }
         const cleanProducts = Array.from(mapByName.values());
         setProducts(cleanProducts);
+        writePublicCatalogCache(cleanProducts);
         setLoadError(false);
       } else {
         setProducts([]);
       }
     } catch (err) {
       console.error("Failed to load products from database:", err);
-      setLoadError(true);
+      if (!silent) setLoadError(true);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadProducts();
+    const cached = readPublicCatalogCache();
+    if (cached && cached.length > 0) {
+      setProducts(cached);
+      setLoading(false);
+      loadProducts(true);
+    } else {
+      loadProducts(false);
+    }
   }, []);
 
   const mainProducts = products.filter((p) => !p.parentId);

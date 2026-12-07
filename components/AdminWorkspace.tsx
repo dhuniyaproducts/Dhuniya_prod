@@ -1,11 +1,42 @@
 "use client";
 
 import { useState, useMemo, useEffect, useRef } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { getSupabase } from "@/lib/supabase";
 import CloudinaryUpload from "@/components/CloudinaryUpload";
 import { deleteCloudinaryImage, optimizeImageUrl } from "@/lib/cloudinary";
 import { encodeProductDescription, parseImagesList, parseProductMeta } from "@/lib/productMeta";
+import { useModalBackHandler } from "@/lib/modalBackHandler";
+import {
+  consolidateOrderItems,
+  dateLabel,
+  encodeDhuniyaData,
+  formatVolumeSummary,
+  getOrderItems,
+  getOrderTotal,
+  getOrderTotalBoxes,
+  getOrderTotalKg,
+  getOrderTotalPcs,
+  getTodayStr,
+  isBoxUnit,
+  isGramUnit,
+  isKgUnit,
+  isPcsUnit,
+  isWholeNumberUnit,
+  money,
+  parseDhuniyaData,
+  type Customer,
+  type Order,
+  type OrderItem,
+  type PaymentEntry,
+  type Product,
+} from "@/lib/adminOrderUtils";
+export type { Customer, Order, OrderItem, PaymentEntry, Product };
+
+const LazyInvoiceModal = dynamic(() => import("@/components/AdminInvoiceModal"), {
+  ssr: false,
+});
 import {
   ArrowRight,
   Calendar,
@@ -22,14 +53,12 @@ import {
   LogOut,
   MapPin,
   Menu,
-  MessageCircle,
   Package,
   PackagePlus,
   Phone,
   Plus,
   Printer,
   Search,
-  Share2,
   Sparkles,
   Trash2,
   User,
@@ -38,31 +67,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-// --- Types ---
-export type Product = {
-  id: number;
-  name: string;
-  nameTamil?: string;
-  nameSinhala?: string;
-  unit: string;
-  price: number;
-  active: boolean;
-  imageUrl?: string;
-  images?: string[];        // extra gallery images for public page
-  description?: string;
-  contents?: string;        // ingredients / contents shown on public page
-  parentId?: number;        // if set, this item is a Sub Product linked to a Main Product
-};
-
-export type Customer = {
-  id?: number | string;
-  name: string;
-  phone?: string;
-  address?: string;
-  notes?: string;
-  createdAt?: string;
-};
-
 export type CustomerFormData = {
   name: string;
   phone: string;
@@ -70,219 +74,7 @@ export type CustomerFormData = {
   notes: string;
 };
 
-export type OrderItem = {
-  productId: number;
-  qty: number;
-  rate?: number;
-};
-
-export type PaymentEntry = {
-  id: string;
-  amount: number;
-  date: string; // YYYY-MM-DD
-  note?: string;
-};
-
-export type Order = {
-  id: string;
-  date: string;
-  deliveryDate: string;
-  customer: string;
-  items: OrderItem[];
-  // Keep legacy fields optional for backwards compatibility
-  productId?: number;
-  qty?: number;
-  rate?: number;
-  status: string;
-  notes?: string;
-  phone?: string;
-  address?: string;
-  amountPaid?: number;
-  paymentStatus?: "Unpaid" | "Partial" | "Paid";
-  paymentHistory?: PaymentEntry[];
-};
-
 // --- Constants ---
-
-export const consolidateOrderItems = (raw: OrderItem[]): OrderItem[] => {
-  if (!Array.isArray(raw) || raw.length <= 1) return raw || [];
-  const map = new Map<number, OrderItem>();
-  for (const it of raw) {
-    const pid = Number(it.productId);
-    if (!pid) continue;
-    const existing = map.get(pid);
-    if (existing) {
-      existing.qty = (Number(existing.qty) || 0) + (Number(it.qty) || 0);
-      if (it.rate != null && existing.rate == null) {
-        existing.rate = it.rate;
-      }
-    } else {
-      map.set(pid, { ...it, productId: pid, qty: Number(it.qty) || 0 });
-    }
-  }
-  return Array.from(map.values());
-};
-
-export const getOrderItems = (o: Order): OrderItem[] => {
-  let raw: OrderItem[] = [];
-  if (Array.isArray(o.items) && o.items.length > 0) raw = o.items;
-  else if (o.productId) raw = [{ productId: o.productId, qty: o.qty ?? 0, rate: o.rate }];
-  return consolidateOrderItems(raw);
-};
-
-export const getOrderTotal = (o: Order, products: Product[]): number => {
-  const items = getOrderItems(o);
-  return items.reduce((sum, item) => {
-    const prod = products.find((p) => p.id === item.productId);
-    const r = item.rate ?? prod?.price ?? 0;
-    return sum + (item.qty * r);
-  }, 0);
-};
-
-export const isPcsUnit = (unit?: string): boolean => {
-  if (!unit) return false;
-  const u = unit.trim().toLowerCase();
-  return ["pcs", "piece", "pieces"].includes(u);
-};
-
-export const isBoxUnit = (unit?: string): boolean => {
-  if (!unit) return false;
-  const u = unit.trim().toLowerCase();
-  return ["box", "boxes"].includes(u);
-};
-
-export const isGramUnit = (unit?: string): boolean => {
-  if (!unit) return false;
-  const u = unit.trim().toLowerCase();
-  return ["g", "gram", "grams"].includes(u);
-};
-
-export const isKgUnit = (unit?: string): boolean => {
-  if (!unit) return true;
-  const u = unit.trim().toLowerCase();
-  return ["kg", "kilogram", "kilograms"].includes(u);
-};
-
-export const isWholeNumberUnit = (unit?: string): boolean => {
-  return isPcsUnit(unit) || isBoxUnit(unit);
-};
-
-export const getOrderTotalKg = (o: Order, products?: Product[]): number => {
-  const items = getOrderItems(o);
-  return items.reduce((sum, item) => {
-    if (products) {
-      const prod = products.find((p) => p.id === item.productId);
-      if (prod) {
-        if (isGramUnit(prod.unit)) {
-          return sum + ((Number(item.qty) || 0) / 1000);
-        }
-        if (!isKgUnit(prod.unit)) {
-          return sum;
-        }
-      }
-    }
-    return sum + (Number(item.qty) || 0);
-  }, 0);
-};
-
-export const getOrderTotalBoxes = (o: Order, products?: Product[]): number => {
-  const items = getOrderItems(o);
-  return items.reduce((sum, item) => {
-    if (products) {
-      const prod = products.find((p) => p.id === item.productId);
-      if (prod && isBoxUnit(prod.unit)) {
-        return sum + Math.round(Number(item.qty) || 0);
-      }
-    }
-    return sum;
-  }, 0);
-};
-
-export const getOrderTotalPcs = (o: Order, products?: Product[]): number => {
-  const items = getOrderItems(o);
-  return items.reduce((sum, item) => {
-    if (products) {
-      const prod = products.find((p) => p.id === item.productId);
-      if (prod && isPcsUnit(prod.unit)) {
-        return sum + Math.round(Number(item.qty) || 0);
-      }
-    }
-    return sum;
-  }, 0);
-};
-
-// Tag used to embed rich order metadata (multi-items, payments) into order notes
-// if the Supabase table doesn't have dedicated columns yet.
-const DHUNIYA_TAG_REGEX = /<!--DHUNIYA_DATA:([\s\S]*?)-->/;
-
-export const encodeDhuniyaData = (meta: {
-  items?: OrderItem[];
-  amountPaid?: number;
-  paymentStatus?: string;
-  paymentHistory?: PaymentEntry[];
-}): string => {
-  return `<!--DHUNIYA_DATA:${JSON.stringify(meta)}-->`;
-};
-
-export const parseDhuniyaData = (
-  notes?: string | null
-): {
-  cleanNotes?: string;
-  hasTag: boolean;
-  items?: OrderItem[];
-  amountPaid?: number;
-  paymentStatus?: "Unpaid" | "Partial" | "Paid";
-  paymentHistory?: PaymentEntry[];
-} => {
-  if (!notes) return { hasTag: false };
-  const match = notes.match(DHUNIYA_TAG_REGEX);
-  if (!match) return { cleanNotes: notes.trim() || undefined, hasTag: false };
-  const cleanNotes = notes.replace(DHUNIYA_TAG_REGEX, "").trim() || undefined;
-  try {
-    const parsed = JSON.parse(match[1]);
-    const rawHistory = Array.isArray(parsed.paymentHistory)
-      ? parsed.paymentHistory
-          .map((p: any, idx: number) => ({
-            id: String(p?.id || `pay-${idx + 1}`),
-            amount: Number(p?.amount) || 0,
-            date: typeof p?.date === "string" && p.date.trim() ? p.date.trim() : "",
-            note: typeof p?.note === "string" && p.note.trim() ? p.note.trim() : undefined,
-          }))
-          .filter((p: PaymentEntry) => p.amount > 0)
-      : undefined;
-    return {
-      cleanNotes,
-      hasTag: true,
-      items: parsed.items,
-      amountPaid: parsed.amountPaid != null ? Number(parsed.amountPaid) : undefined,
-      paymentStatus: parsed.paymentStatus,
-      paymentHistory: rawHistory,
-    };
-  } catch {
-    return { cleanNotes, hasTag: true };
-  }
-};
-
-export const formatWhatsAppPhone = (raw?: string | null): string | null => {
-  if (!raw) return null;
-  let digits = raw.replace(/[^\d+]/g, "");
-  if (digits.startsWith("+")) digits = digits.slice(1);
-  if (digits.startsWith("00")) digits = digits.slice(2);
-  if (digits.startsWith("0") && digits.length === 10) {
-    digits = "94" + digits.slice(1);
-  } else if (digits.length === 9 && digits.startsWith("7")) {
-    digits = "94" + digits;
-  }
-  return digits.length >= 9 ? digits : null;
-};
-
-export const formatVolumeSummary = (kg: number, boxes: number, pcs: number): string => {
-  const parts: string[] = [];
-  if (kg > 0) parts.push(`${kg.toFixed(2)} kg`);
-  if (boxes > 0) parts.push(`${boxes} ${boxes === 1 ? "box" : "boxes"}`);
-  if (pcs > 0) parts.push(`${pcs} pcs`);
-  return parts.length > 0 ? parts.join(" + ") : "0 kg";
-};
 
 
 export const STATUS_OPTIONS = [
@@ -339,32 +131,7 @@ function ToastContainer({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id
   );
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const money = (v: number) => `Rs. ${v.toLocaleString("en-LK")}`;
-const dateLabel = (v: string) => {
-  if (!v) return "";
-  const parts = v.split("-");
-  if (parts.length === 3) {
-    const day = parseInt(parts[2], 10);
-    const m = parseInt(parts[1], 10);
-    const month = MONTHS[m - 1] ?? parts[1];
-    return `${day} ${month} ${parts[0]}`;
-  }
-  return v;
-};
 
-const getTodayStr = () => {
-  if (typeof window !== "undefined") {
-    try {
-      const d = new Date();
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, "0");
-      const day = String(d.getDate()).padStart(2, "0");
-      return `${y}-${m}-${day}`;
-    } catch { }
-  }
-  return "2026-11-14";
-};
 
 const genOrderId = (existingOrders: Order[]) => {
   let maxNum = 1000;
@@ -495,62 +262,7 @@ function PageHeader({ title, onMenu, action }: { title: string; onMenu?: () => v
   );
 }
 
-const modalBackStack: Array<{ key: string; onClose: () => void }> = [];
-let pendingProgrammaticBacks = 0;
-let modalPopListenerAttached = false;
 
-function handleGlobalModalPopState() {
-  if (pendingProgrammaticBacks > 0) {
-    pendingProgrammaticBacks--;
-    return;
-  }
-  const top = modalBackStack[modalBackStack.length - 1];
-  if (top) {
-    top.onClose();
-  }
-}
-
-function useModalBackHandler(isOpen: boolean, onClose: () => void) {
-  const onCloseRef = useRef(onClose);
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    if (!isOpen || typeof window === "undefined") return;
-
-    if (!modalPopListenerAttached) {
-      window.addEventListener("popstate", handleGlobalModalPopState);
-      modalPopListenerAttached = true;
-    }
-
-    const modalStateKey = "modal_" + Math.random().toString(36).substring(2, 9);
-    modalBackStack.push({
-      key: modalStateKey,
-      onClose: () => onCloseRef.current(),
-    });
-
-    try {
-      const existingState =
-        typeof window.history.state === "object" && window.history.state !== null
-          ? window.history.state
-          : {};
-      window.history.pushState({ ...existingState, __dhuniyaModalKey: modalStateKey }, "");
-    } catch {}
-
-    return () => {
-      const idx = modalBackStack.findIndex((m) => m.key === modalStateKey);
-      if (idx !== -1) modalBackStack.splice(idx, 1);
-
-      try {
-        if (window.history.state && window.history.state.__dhuniyaModalKey === modalStateKey) {
-          pendingProgrammaticBacks++;
-          window.history.back();
-        }
-      } catch {}
-    };
-  }, [isOpen]);
-}
 
 function ConfirmDialog({ title, message, onConfirm, onCancel }: { title: string; message: string; onConfirm: () => void; onCancel: () => void }) {
   useModalBackHandler(true, onCancel);
@@ -680,752 +392,7 @@ function Sidebar({ active, setActive, open, setOpen, orderCount, customerCount =
   );
 }
 
-async function generateBillImage(order: Order, products: Product[]): Promise<{ blob: Blob; dataUrl: string }> {
-  const items = getOrderItems(order);
-  const rawLineItems = items.map((item) => {
-    const prod = products.find((p) => p.id === item.productId);
-    const standardPrice = prod?.price ?? 0;
-    const unitPrice = item.rate ?? standardPrice;
-    const amount = item.qty * unitPrice;
-    const actualAmount = item.qty * (standardPrice > 0 ? standardPrice : unitPrice);
-    const isWhole = isWholeNumberUnit(prod?.unit);
-    const displayQty = isWhole ? Math.round(Number(item.qty)) : item.qty;
-    return {
-      productId: item.productId,
-      name: prod?.name ?? "Sweet Item",
-      unit: prod?.unit ?? "kg",
-      qty: displayQty as number,
-      rate: unitPrice,
-      standardPrice,
-      amount,
-      actualAmount,
-    };
-  });
-  // Merge duplicate products (same productId) by summing qty & amount
-  const lineItems = rawLineItems.reduce((acc, item) => {
-    const existing = acc.find(i => i.productId === item.productId && i.name === item.name);
-    if (existing) {
-      existing.qty = existing.qty + item.qty;
-      existing.amount += item.amount;
-      existing.actualAmount += item.actualAmount;
-    } else {
-      acc.push({ ...item });
-    }
-    return acc;
-  }, [] as typeof rawLineItems);
-  const total = lineItems.reduce((sum, item) => sum + item.amount, 0);
-  const actualTotal = lineItems.reduce((sum, item) => sum + item.actualAmount, 0);
-  const discountAmount = Math.max(0, actualTotal - total);
-  const amtPaid = order.amountPaid ?? 0;
-  const balance = Math.max(0, total - amtPaid);
-  const isFullyPaid = amtPaid >= total && total > 0;
-  const cleanNotes = parseDhuniyaData(order.notes).cleanNotes;
-
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas context unavailable");
-
-  const width = 900;
-  const rowHeight = 44;
-  const baseHeight = 440;
-  const notesHeight = cleanNotes ? 44 : 0;
-  const discountHeight = discountAmount > 0 ? 54 : 0;
-  const totalHeight = baseHeight + (lineItems.length * rowHeight) + notesHeight + discountHeight;
-
-  canvas.width = width;
-  canvas.height = totalHeight;
-
-  // Background
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, width, totalHeight);
-
-  // Top Amber Header Stripe
-  const topGrad = ctx.createLinearGradient(0, 0, width, 0);
-  topGrad.addColorStop(0, "#d97706");
-  topGrad.addColorStop(1, "#b45309");
-  ctx.fillStyle = topGrad;
-  ctx.fillRect(0, 0, width, 8);
-
-  // Duniya Products Official Branding
-  ctx.fillStyle = "#78350f";
-  ctx.font = "bold 34px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("DUNIYA PRODUCTS", 48, 62);
-
-  ctx.fillStyle = "#b45309";
-  ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("EASTERN TRADITIONAL SWEETS · REG: KDS/1597", 48, 88);
-
-  ctx.fillStyle = "#64748b";
-  ctx.font = "14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("Mobile: 0756656135 · 138, France City, Maruthamunai", 48, 112);
-
-  // Bill Badge + Printing Date on top right
-  ctx.fillStyle = "#fef3c7";
-  ctx.beginPath();
-  ctx.roundRect(width - 240, 32, 192, 34, 8);
-  ctx.fill();
-  ctx.strokeStyle = "#fde68a";
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  ctx.fillStyle = "#92400e";
-  ctx.font = "bold 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText("CUSTOMER INVOICE", width - 240 + 96, 54);
-
-  ctx.textAlign = "right";
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("PRINTED DATE", width - 48, 88);
-  ctx.fillStyle = "#334155";
-  ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText(dateLabel(getTodayStr()), width - 48, 108);
-  ctx.textAlign = "left";
-
-  // Divider
-  ctx.strokeStyle = "#e2e8f0";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(48, 134);
-  ctx.lineTo(width - 48, 134);
-  ctx.stroke();
-
-  // Customer Name + Ordered Date & Handover Date
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "bold 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("CUSTOMER NAME", 48, 162);
-
-  ctx.textAlign = "right";
-  ctx.fillText("ORDERED DATE", width - 220, 162);
-  ctx.fillText("HANDOVER DATE", width - 48, 162);
-  ctx.textAlign = "left";
-
-  ctx.fillStyle = "#0f172a";
-  ctx.font = "bold 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText(order.customer, 48, 192);
-
-  ctx.textAlign = "right";
-  ctx.font = "bold 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillStyle = "#334155";
-  ctx.fillText(dateLabel(order.date) || "—", width - 220, 192);
-  ctx.fillStyle = "#b45309";
-  ctx.fillText(dateLabel(order.deliveryDate) || "—", width - 48, 192);
-  ctx.textAlign = "left";
-
-  let currentY = 216;
-  if (cleanNotes) {
-    ctx.fillStyle = "#fffbeb";
-    ctx.beginPath();
-    ctx.roundRect(48, currentY, width - 96, 32, 6);
-    ctx.fill();
-    ctx.strokeStyle = "#fef3c7";
-    ctx.stroke();
-
-    ctx.fillStyle = "#92400e";
-    ctx.font = "12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText(`Special Note: ${cleanNotes}`, 58, currentY + 21);
-    currentY += 44;
-  }
-
-  // Items Table Header
-  currentY += 10;
-  ctx.fillStyle = "#f1f5f9";
-  ctx.beginPath();
-  ctx.roundRect(48, currentY, width - 96, 36, 6);
-  ctx.fill();
-
-  ctx.fillStyle = "#475569";
-  ctx.font = "bold 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("#", 64, currentY + 23);
-  ctx.fillText("SWEET PRODUCT", 110, currentY + 23);
-
-  ctx.textAlign = "right";
-  ctx.fillText("QUANTITY", width - 320, currentY + 23);
-  ctx.fillText("RATE", width - 180, currentY + 23);
-  ctx.fillText("AMOUNT", width - 68, currentY + 23);
-  ctx.textAlign = "left";
-
-  currentY += 36;
-
-  // Items Rows
-  lineItems.forEach((item, idx) => {
-    if (idx % 2 === 1) {
-      ctx.fillStyle = "#f8fafc";
-      ctx.fillRect(48, currentY, width - 96, rowHeight);
-    }
-
-    ctx.strokeStyle = "#f1f5f9";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(48, currentY + rowHeight);
-    ctx.lineTo(width - 48, currentY + rowHeight);
-    ctx.stroke();
-
-    ctx.fillStyle = "#64748b";
-    ctx.font = "bold 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText(String(idx + 1), 64, currentY + 27);
-
-    ctx.fillStyle = "#0f172a";
-    ctx.font = "bold 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText(item.name, 110, currentY + 27);
-    if (item.standardPrice > 0 && item.rate !== item.standardPrice) {
-      const nameWidth = ctx.measureText(item.name).width;
-      ctx.fillStyle = "#64748b";
-      ctx.font = "13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-      ctx.fillText(` (${money(item.standardPrice)})`, 110 + nameWidth, currentY + 27);
-    }
-
-    ctx.textAlign = "right";
-    ctx.fillStyle = "#334155";
-    ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText(`${item.qty} ${item.unit}`, width - 320, currentY + 27);
-
-    ctx.fillStyle = "#64748b";
-    ctx.font = "14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText(money(item.rate), width - 180, currentY + 27);
-
-    ctx.fillStyle = "#0f172a";
-    ctx.font = "bold 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText(money(item.amount), width - 68, currentY + 27);
-    ctx.textAlign = "left";
-
-    currentY += rowHeight;
-  });
-
-  // Grand Total & Discount & Payment Summary
-  currentY += 18;
-  if (discountAmount > 0) {
-    ctx.fillStyle = "#64748b";
-    ctx.font = "14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText("Actual Total:", width - 360, currentY + 4);
-
-    ctx.textAlign = "right";
-    ctx.fillStyle = "#475569";
-    ctx.font = "600 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText(money(actualTotal), width - 48, currentY + 4);
-    ctx.textAlign = "left";
-
-    currentY += 24;
-    ctx.fillStyle = "#059669";
-    ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText("Discount:", width - 360, currentY + 4);
-
-    ctx.textAlign = "right";
-    ctx.fillText(`- ${money(discountAmount)}`, width - 48, currentY + 4);
-    ctx.textAlign = "left";
-
-    currentY += 16;
-  }
-
-  ctx.strokeStyle = "#0f172a";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(width - 360, currentY);
-  ctx.lineTo(width - 48, currentY);
-  ctx.stroke();
-
-  currentY += 28;
-  ctx.fillStyle = "#0f172a";
-  ctx.font = "bold 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("Grand Total:", width - 360, currentY);
-
-  ctx.textAlign = "right";
-  ctx.fillStyle = "#b45309";
-  ctx.font = "bold 26px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText(money(total), width - 48, currentY + 2);
-  ctx.textAlign = "left";
-
-  if (isFullyPaid) {
-    currentY += 34;
-    ctx.fillStyle = "#ecfdf5";
-    ctx.beginPath();
-    ctx.roundRect(width - 360, currentY - 18, 312, 34, 6);
-    ctx.fill();
-    ctx.strokeStyle = "#a7f3d0";
-    ctx.stroke();
-
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#047857";
-    ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText("✓ PAID IN FULL", width - 360 + 156, currentY + 4);
-    ctx.textAlign = "left";
-  } else if (amtPaid > 0) {
-    currentY += 28;
-    ctx.fillStyle = "#64748b";
-    ctx.font = "14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText("Advance Paid:", width - 360, currentY);
-
-    ctx.textAlign = "right";
-    ctx.fillStyle = "#059669";
-    ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText(money(amtPaid), width - 48, currentY);
-    ctx.textAlign = "left";
-
-    currentY += 26;
-    ctx.fillStyle = "#be123c";
-    ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText("Balance Due:", width - 360, currentY);
-
-    ctx.textAlign = "right";
-    ctx.fillText(money(balance), width - 48, currentY);
-    ctx.textAlign = "left";
-  } else {
-    currentY += 26;
-    ctx.textAlign = "right";
-    ctx.fillStyle = "#64748b";
-    ctx.font = "italic 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    ctx.fillText("Payment Due on Receipt", width - 48, currentY);
-    ctx.textAlign = "left";
-  }
-
-  // Footer Note
-  const footerY = totalHeight - 26;
-  ctx.strokeStyle = "#e2e8f0";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(48, footerY - 18);
-  ctx.lineTo(width - 48, footerY - 18);
-  ctx.stroke();
-
-  ctx.textAlign = "center";
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "italic 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("Thank you for choosing Duniya Products! Sweetening your special moments.", width / 2, footerY);
-  ctx.textAlign = "left";
-
-  const dataUrl = canvas.toDataURL("image/png");
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Canvas blob failed"))), "image/png");
-  });
-
-  return { blob, dataUrl };
-}
-
-function Invoice({ order, products, customers, onClose }: {
-  order: Order; products: Product[]; customers?: Customer[]; onClose: () => void;
-}) {
-  useModalBackHandler(true, onClose);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [cachedBillImg, setCachedBillImg] = useState<{ blob: Blob; dataUrl: string } | null>(null);
-  const [waNotice, setWaNotice] = useState<string | null>(null);
-
-  const matchedCustomer = customers?.find(
-    (c) => c.name.trim().toLowerCase() === order.customer.trim().toLowerCase()
-  );
-  const customerPhone = (order.phone || matchedCustomer?.phone || "").trim();
-  const waPhone = formatWhatsAppPhone(customerPhone);
-
-  useEffect(() => {
-    let active = true;
-    generateBillImage(order, products)
-      .then((img) => {
-        if (active) setCachedBillImg(img);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [order, products]);
-
-  const items = getOrderItems(order);
-  const rawLineItems = items.map((item) => {
-    const prod = products.find((p) => p.id === item.productId);
-    const standardPrice = prod?.price ?? 0;
-    const unitPrice = item.rate ?? standardPrice;
-    const amount = item.qty * unitPrice;
-    const actualAmount = item.qty * (standardPrice > 0 ? standardPrice : unitPrice);
-    const isWhole = isWholeNumberUnit(prod?.unit);
-    const displayQty = isWhole ? Math.round(Number(item.qty)) : item.qty;
-    return {
-      product: prod,
-      productId: item.productId,
-      name: prod?.name ?? "Sweet Item",
-      unit: prod?.unit ?? "kg",
-      qty: displayQty as number,
-      rate: unitPrice,
-      standardPrice,
-      amount,
-      actualAmount,
-    };
-  });
-  // Merge duplicate products (same productId) by summing qty & amount
-  const lineItems = rawLineItems.reduce((acc, item) => {
-    const existing = acc.find(i => i.productId === item.productId && i.name === item.name);
-    if (existing) {
-      existing.qty = existing.qty + item.qty;
-      existing.amount += item.amount;
-      existing.actualAmount += item.actualAmount;
-    } else {
-      acc.push({ ...item });
-    }
-    return acc;
-  }, [] as typeof rawLineItems);
-  const total = lineItems.reduce((sum, item) => sum + item.amount, 0);
-  const actualTotal = lineItems.reduce((sum, item) => sum + item.actualAmount, 0);
-  const discountAmount = Math.max(0, actualTotal - total);
-
-  const handleSaveImage = async () => {
-    setIsGenerating(true);
-    try {
-      const { dataUrl } = cachedBillImg || (await generateBillImage(order, products));
-      const safeName = order.customer.trim().replace(/[^a-zA-Z0-9]/g, "_");
-      const fileName = `Duniya-Bill-${safeName}.png`;
-      const a = document.createElement("a");
-      a.href = dataUrl;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } catch (err) {
-      console.error("Failed to generate bill image:", err);
-    } finally {
-      setIsGenerating(false);
-    }
-  };
-
-  const handleShareBill = async () => {
-    setIsGenerating(true);
-    try {
-      const { blob, dataUrl } = cachedBillImg || (await generateBillImage(order, products));
-      const safeName = order.customer.trim().replace(/[^a-zA-Z0-9]/g, "_");
-      const fileName = `Duniya-Bill-${safeName}.png`;
-      const file = new File([blob], fileName, { type: "image/png" });
-
-      if (typeof navigator !== "undefined" && navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: `Duniya Bill - ${order.customer}`,
-          text: `Customer Bill for ${order.customer} · Total: ${money(total)}`,
-          files: [file],
-        });
-      } else {
-        const a = document.createElement("a");
-        a.href = dataUrl;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }
-    } catch (err: any) {
-      if (err.name !== "AbortError") {
-        console.error("Failed to share bill image:", err);
-      }
-    } finally {
-      setIsGenerating(false);
-    }
-  };
-
-  const handleWhatsAppBill = async () => {
-    if (!waPhone) return;
-    setIsGenerating(true);
-    setWaNotice(null);
-    try {
-      const img = cachedBillImg || (await generateBillImage(order, products));
-      const safeName = order.customer.trim().replace(/[^a-zA-Z0-9]/g, "_");
-      const fileName = `Duniya-Bill-${safeName}.png`;
-
-      let copiedToClipboard = false;
-      if (
-        typeof navigator !== "undefined" &&
-        navigator.clipboard &&
-        typeof navigator.clipboard.write === "function" &&
-        typeof ClipboardItem !== "undefined"
-      ) {
-        try {
-          await navigator.clipboard.write([new ClipboardItem({ "image/png": img.blob })]);
-          copiedToClipboard = true;
-        } catch {
-          copiedToClipboard = false;
-        }
-      }
-
-      if (!copiedToClipboard) {
-        const a = document.createElement("a");
-        a.href = img.dataUrl;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }
-
-      const amtPaid = order.amountPaid ?? 0;
-      const balance = Math.max(0, total - amtPaid);
-      const paymentLine =
-        amtPaid >= total && total > 0
-          ? "Status: Paid in Full"
-          : amtPaid > 0
-          ? `Advance Paid: ${money(amtPaid)} | Balance Due: ${money(balance)}`
-          : `Total Amount: ${money(total)}`;
-
-      const discountLine = discountAmount > 0 ? `\nActual Total: ${money(actualTotal)}\nDiscount: - ${money(discountAmount)}` : "";
-      const dateSummary = `Ordered: ${dateLabel(order.date) || "—"} | Handover: ${dateLabel(order.deliveryDate) || "—"}`;
-      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\n${dateSummary}\nPrinted: ${dateLabel(getTodayStr())}${discountLine}\nTotal: ${money(total)}\n${paymentLine}\n\nThank you for your order!`;
-      const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
-      window.open(waUrl, "_blank", "noopener,noreferrer");
-
-      setWaNotice(
-        copiedToClipboard
-          ? `Bill image copied! In ${order.customer}'s WhatsApp chat, press Paste (Ctrl+V) to send the bill image.`
-          : `Bill image downloaded (${fileName})! Attach it in ${order.customer}'s opened WhatsApp chat.`
-      );
-    } catch (err) {
-      console.error("Failed to send WhatsApp bill:", err);
-    } finally {
-      setIsGenerating(false);
-    }
-  };
-
-  return (
-    <div className="invoice-modal-overlay fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-2.5 sm:p-4 backdrop-blur-xs flex items-center justify-center" onClick={onClose}>
-      <div className="invoice-card my-auto w-full max-w-[680px] max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
-        {/* Fully Responsive Header Bar */}
-        <div className="shrink-0 border-b border-slate-200 p-3.5 sm:px-6 sm:py-4 bg-slate-50 space-y-2.5 sm:space-y-0">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <p className="text-[10px] sm:text-xs font-bold uppercase tracking-widest text-amber-600">Customer Bill</p>
-              <h2 className="text-base sm:text-lg font-black text-slate-900 truncate leading-tight">{order.customer}</h2>
-            </div>
-
-            {/* Desktop Action Buttons + Close */}
-            <div className="hidden sm:flex items-center gap-2">
-              {waPhone && (
-                <Button
-                  size="sm"
-                  disabled={isGenerating}
-                  onClick={handleWhatsAppBill}
-                  className="bg-[#25D366] text-white hover:bg-[#1ebe5d] text-xs font-bold h-8 px-3 gap-1.5 shadow-xs transition-colors"
-                  title={`Send bill image to ${order.customer} (${customerPhone}) on WhatsApp`}
-                >
-                  <MessageCircle className="size-3.5" />
-                  <span>WhatsApp</span>
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isGenerating}
-                onClick={handleShareBill}
-                className="border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold h-8 px-3 gap-1.5 transition-colors"
-                title="Share bill image to WhatsApp or other apps"
-              >
-                <Share2 className="size-3.5 text-emerald-700" />
-                <span>Share Bill</span>
-              </Button>
-              <Button
-                size="sm"
-                disabled={isGenerating}
-                onClick={handleSaveImage}
-                className="bg-amber-600 text-white hover:bg-amber-700 text-xs font-bold h-8 px-3 gap-1.5 shadow-xs transition-colors"
-                title="Download bill image (PNG)"
-              >
-                <ImageIcon className="size-3.5" />
-                <span>{isGenerating ? "Saving..." : "Save Image"}</span>
-              </Button>
-              <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 transition-colors" aria-label="Close bill">
-                <X className="size-4" />
-              </button>
-            </div>
-
-            {/* Mobile Close Button (top-right) */}
-            <button onClick={onClose} className="sm:hidden rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 transition-colors" aria-label="Close bill">
-              <X className="size-4" />
-            </button>
-          </div>
-
-          {/* Mobile Action Buttons (Full-width responsive buttons, never overflows) */}
-          <div className="flex sm:hidden items-center gap-1.5 pt-0.5">
-            {waPhone && (
-              <Button
-                size="sm"
-                disabled={isGenerating}
-                onClick={handleWhatsAppBill}
-                className="flex-1 bg-[#25D366] text-white hover:bg-[#1ebe5d] text-xs font-bold h-8.5 px-2 gap-1 justify-center shadow-2xs"
-                title={`Send bill to ${customerPhone} on WhatsApp`}
-              >
-                <MessageCircle className="size-3.5" />
-                <span>WhatsApp</span>
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isGenerating}
-              onClick={handleShareBill}
-              className="flex-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold h-8.5 px-2 gap-1 justify-center shadow-2xs"
-            >
-              <Share2 className="size-3.5 text-emerald-700" />
-              <span>Share</span>
-            </Button>
-            <Button
-              size="sm"
-              disabled={isGenerating}
-              onClick={handleSaveImage}
-              className="flex-1 bg-amber-600 text-white hover:bg-amber-700 text-xs font-bold h-8.5 px-2 gap-1 shadow-2xs justify-center"
-            >
-              <ImageIcon className="size-3.5" />
-              <span>{isGenerating ? "Saving..." : "Save"}</span>
-            </Button>
-          </div>
-        </div>
-
-        {waNotice && (
-          <div className="shrink-0 bg-emerald-50 border-b border-emerald-200 px-4 py-2 text-xs font-medium text-emerald-900 flex items-center justify-between gap-2">
-            <span>{waNotice}</span>
-            <button
-              type="button"
-              onClick={() => setWaNotice(null)}
-              className="text-emerald-700 hover:text-emerald-950 font-bold shrink-0"
-              aria-label="Dismiss message"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Clean Bill Content (Top Printed Date, Customer Name, Ordered & Handover Dates, Sweets Table, and Totals) */}
-        <article className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-          {/* Top Bill Header with Printing Date */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/60 px-3.5 py-2.5">
-            <div>
-              <p className="text-xs sm:text-sm font-black tracking-wide text-amber-950">DUNIYA PRODUCTS</p>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-700">Customer Invoice</p>
-            </div>
-            <div className="text-right">
-              <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-400">Printed Date</span>
-              <span className="text-xs sm:text-sm font-bold text-slate-800">{dateLabel(getTodayStr())}</span>
-            </div>
-          </div>
-
-          {/* Customer Name + Ordered & Handover Dates */}
-          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 border-b border-slate-200 pb-3.5">
-            <div className="min-w-0 flex-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Customer Name</span>
-              <h3 className="text-lg sm:text-xl font-black text-slate-900 truncate leading-tight">{order.customer}</h3>
-              {order.notes && parseDhuniyaData(order.notes).cleanNotes && (
-                <p className="mt-1 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-0.5 inline-block">
-                  Note: {parseDhuniyaData(order.notes).cleanNotes}
-                </p>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:gap-5 shrink-0">
-              <div className="rounded-lg sm:rounded-none border sm:border-0 border-slate-200 bg-slate-50 sm:bg-transparent px-2.5 py-1.5 sm:p-0 sm:text-right">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Ordered Date</span>
-                <p className="text-xs sm:text-sm font-extrabold text-slate-800">{dateLabel(order.date) || "—"}</p>
-              </div>
-              <div className="rounded-lg sm:rounded-none border sm:border-0 border-amber-200 bg-amber-50/70 sm:bg-transparent px-2.5 py-1.5 sm:p-0 sm:text-right">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-700 sm:text-slate-400">Handover Date</span>
-                <p className="text-xs sm:text-sm font-extrabold text-amber-800 sm:text-amber-700">{dateLabel(order.deliveryDate) || "—"}</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Mobile Ordered Products Card View */}
-          <div className="sm:hidden space-y-2">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Ordered Sweets ({lineItems.length})</p>
-            {lineItems.map((item, idx) => (
-              <div key={idx} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
-                <div className="flex items-start justify-between gap-3">
-                  <p className="text-sm font-bold text-slate-900">
-                    {item.name}
-                    {item.standardPrice > 0 && item.rate !== item.standardPrice && (
-                      <span className="ml-1.5 text-xs font-medium text-slate-500">
-                        ({money(item.standardPrice)})
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-sm font-extrabold text-slate-900">{money(item.amount)}</p>
-                </div>
-                <div className="flex items-center justify-between text-xs text-slate-600 font-medium">
-                  <span>Quantity: <strong className="text-slate-900">{item.qty} {item.unit}</strong></span>
-                  <span>Rate: <strong className="text-slate-900">{money(item.rate)}</strong> / {item.unit}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Desktop Table View */}
-          <div className="hidden sm:block">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Ordered Sweets ({lineItems.length})</p>
-            <div className="overflow-hidden rounded-xl border border-slate-200">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="px-3.5 py-2.5">Sweet Product</th>
-                    <th className="px-3.5 py-2.5 text-right">Quantity</th>
-                    <th className="px-3.5 py-2.5 text-right">Rate</th>
-                    <th className="px-3.5 py-2.5 text-right">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {lineItems.map((item, idx) => (
-                    <tr key={idx} className="hover:bg-slate-50/50">
-                      <td className="px-3.5 py-2.5 font-bold text-slate-900">
-                        {item.name}
-                        {item.standardPrice > 0 && item.rate !== item.standardPrice && (
-                          <span className="ml-1.5 text-xs font-medium text-slate-500">
-                            ({money(item.standardPrice)})
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3.5 py-2.5 text-right font-medium text-slate-700">{item.qty} {item.unit}</td>
-                      <td className="px-3.5 py-2.5 text-right text-slate-600">{money(item.rate)}</td>
-                      <td className="px-3.5 py-2.5 text-right font-black text-slate-900">{money(item.amount)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Grand Total & Discount & Payment Summary */}
-          <div className="flex justify-end pt-2">
-            <div className="w-full sm:max-w-[300px] rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2">
-              {discountAmount > 0 && (
-                <div className="space-y-1 pb-2 border-b border-slate-200/80 text-xs">
-                  <div className="flex items-center justify-between text-slate-500">
-                    <span>Actual Total:</span>
-                    <span className="font-semibold line-through">{money(actualTotal)}</span>
-                  </div>
-                  <div className="flex items-center justify-between font-bold text-emerald-700">
-                    <span>Discount:</span>
-                    <span>- {money(discountAmount)}</span>
-                  </div>
-                </div>
-              )}
-              <div className="flex items-center justify-between text-sm sm:text-base font-bold text-slate-900">
-                <span>Grand Total:</span>
-                <span className="text-xl sm:text-2xl font-black text-amber-600">{money(total)}</span>
-              </div>
-              {(() => {
-                const amtPaid = order.amountPaid ?? 0;
-                const balance = Math.max(0, total - amtPaid);
-                const isFullyPaid = amtPaid >= total && total > 0;
-                return isFullyPaid ? (
-                  <div className="rounded-lg bg-emerald-100/70 border border-emerald-300 px-3 py-1.5 text-center">
-                    <p className="text-xs font-black text-emerald-800 tracking-wider">✓ PAID IN FULL</p>
-                  </div>
-                ) : amtPaid > 0 ? (
-                  <>
-                    <div className="flex items-center justify-between text-xs text-slate-600 pt-1 border-t border-slate-200/80">
-                      <span>Advance Paid:</span>
-                      <span className="font-bold text-emerald-700">{money(amtPaid)}</span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs font-bold border-t border-slate-200/80 pt-1">
-                      <span className="text-rose-700">Balance Due:</span>
-                      <span className="text-rose-700 text-sm font-black">{money(balance)}</span>
-                    </div>
-                  </>
-                ) : (
-                  <p className="text-xs text-slate-500 text-right pt-1 border-t border-slate-200/80">Payment Due on Receipt</p>
-                );
-              })()}
-            </div>
-          </div>
-        </article>
-      </div>
-    </div>
-  );
-}
+// Invoice rendering & PNG generation are lazy-loaded via AdminInvoiceModal.tsx
 
 // --- Product Modal with Cloudinary Upload ---
 type ProductFormData = {
@@ -1874,8 +841,30 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "main" | "sub">("all");
 
+  const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const childCountMap = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const p of products) {
+      if (p.parentId) map.set(p.parentId, (map.get(p.parentId) ?? 0) + 1);
+    }
+    return map;
+  }, [products]);
+  const activeDemandByProduct = useMemo(() => {
+    const map = new Map<number, { count: number; totalOrdered: number }>();
+    for (const o of orders) {
+      if (o.status === "Completed" || o.status === "Cancelled") continue;
+      for (const it of getOrderItems(o)) {
+        const cur = map.get(it.productId) ?? { count: 0, totalOrdered: 0 };
+        cur.count += 1;
+        cur.totalOrdered += Number(it.qty) || 0;
+        map.set(it.productId, cur);
+      }
+    }
+    return map;
+  }, [orders]);
+
   const mainCount = useMemo(() => products.filter((p) => !p.parentId).length, [products]);
-  const subCount = useMemo(() => products.filter((p) => Boolean(p.parentId)).length, [products]);
+  const subCount = products.length - mainCount;
 
   const sortedProducts = useMemo(() => {
     let list = [...products].sort((a, b) =>
@@ -1992,15 +981,13 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
             {/* Mobile Line-by-Line List View */}
             <div className="block sm:hidden space-y-2">
               {sortedProducts.map((p) => {
-                const activeOrders = orders.filter((o) => getOrderItems(o).some((it) => it.productId === p.id) && !["Completed", "Cancelled"].includes(o.status));
+                const demand = activeDemandByProduct.get(p.id);
+                const activeCount = demand?.count ?? 0;
                 const isWhole = isWholeNumberUnit(p.unit);
-                const totalOrdered = activeOrders.reduce((sum, o) => {
-                  const it = getOrderItems(o).find((i) => i.productId === p.id);
-                  return sum + (Number(it?.qty) || 0);
-                }, 0);
+                const totalOrdered = demand?.totalOrdered ?? 0;
                 const displayDemand = isWhole ? Math.round(totalOrdered) : totalOrdered.toFixed(1);
-                const parentProd = p.parentId ? products.find((m) => m.id === p.parentId) : undefined;
-                const childCount = !p.parentId ? products.filter((c) => c.parentId === p.id).length : 0;
+                const parentProd = p.parentId ? productMap.get(p.parentId) : undefined;
+                const childCount = !p.parentId ? (childCountMap.get(p.id) ?? 0) : 0;
 
                 return (
                   <div key={p.id} className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs hover:border-amber-300 transition-all flex items-center justify-between gap-2.5">
@@ -2030,12 +1017,12 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
                         </div>
                         <div className="flex items-center gap-2 mt-0.5 text-xs flex-wrap">
                           <span className="font-bold text-amber-700">{money(p.price)} <span className="font-normal text-slate-400">/ {p.unit}</span></span>
-                          {activeOrders.length > 0 ? (
+                          {activeCount > 0 ? (
                             <button
                               onClick={() => onViewProductOrders(p.id)}
                               className="inline-flex items-center gap-0.5 text-[11px] font-bold text-amber-600 hover:text-amber-800 hover:underline"
                             >
-                              <span>• {displayDemand} {p.unit} ({activeOrders.length} ord)</span>
+                              <span>• {displayDemand} {p.unit} ({activeCount} ord)</span>
                               <ChevronRight className="size-3" />
                             </button>
                           ) : (
@@ -2081,15 +1068,13 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {sortedProducts.map((p) => {
-                      const activeOrders = orders.filter((o) => getOrderItems(o).some((it) => it.productId === p.id) && !["Completed", "Cancelled"].includes(o.status));
+                      const demand = activeDemandByProduct.get(p.id);
+                      const activeCount = demand?.count ?? 0;
                       const isWhole = isWholeNumberUnit(p.unit);
-                      const totalOrdered = activeOrders.reduce((sum, o) => {
-                        const it = getOrderItems(o).find((i) => i.productId === p.id);
-                        return sum + (Number(it?.qty) || 0);
-                      }, 0);
+                      const totalOrdered = demand?.totalOrdered ?? 0;
                       const displayDemand = isWhole ? Math.round(totalOrdered) : totalOrdered.toFixed(2);
-                      const parentProd = p.parentId ? products.find((m) => m.id === p.parentId) : undefined;
-                      const childCount = !p.parentId ? products.filter((c) => c.parentId === p.id).length : 0;
+                      const parentProd = p.parentId ? productMap.get(p.parentId) : undefined;
+                      const childCount = !p.parentId ? (childCountMap.get(p.id) ?? 0) : 0;
 
                       return (
                         <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
@@ -2130,11 +1115,11 @@ function ProductsPage({ products, orders, onAdd, onEdit, onDelete, onViewProduct
                             <span className="ml-1 text-[11px] font-normal text-slate-400">/ {p.unit}</span>
                           </td>
                           <td className="px-4 py-2.5 whitespace-nowrap">
-                            {activeOrders.length > 0 ? (
+                            {activeCount > 0 ? (
                               <div>
                                 <p className="font-bold text-slate-900 text-xs">{displayDemand} {p.unit}</p>
                                 <button onClick={() => onViewProductOrders(p.id)} className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-amber-600 hover:text-amber-800 hover:underline">
-                                  <span>{activeOrders.length} order{activeOrders.length !== 1 ? "s" : ""}</span>
+                                  <span>{activeCount} order{activeCount !== 1 ? "s" : ""}</span>
                                   <ChevronRight className="size-3" />
                                 </button>
                               </div>
@@ -3993,22 +2978,28 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
     }
   }, [initialProductFilter]);
 
-  const activeFilteredProduct = useMemo(() => (filterProductId !== "All" ? products.find((p) => p.id === Number(filterProductId)) : null), [filterProductId, products]);
+  const [groupRenderLimits, setGroupRenderLimits] = useState<Record<string, number>>({});
+  const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const activeFilteredProduct = useMemo(() => (filterProductId !== "All" ? productMap.get(Number(filterProductId)) ?? null : null), [filterProductId, productMap]);
 
-  const filtered = useMemo(() => orders.filter((o) => {
-    const items = getOrderItems(o);
-    const matchProduct = filterProductId === "All" || items.some((it) => it.productId === Number(filterProductId));
-    const matchQuery =
-      o.customer.toLowerCase().includes(query.toLowerCase()) ||
-      (o.notes && o.notes.toLowerCase().includes(query.toLowerCase())) ||
-      items.some((it) => {
-        const p = products.find((prod) => prod.id === it.productId);
-        return (p?.name ?? "").toLowerCase().includes(query.toLowerCase());
-      });
-    const matchStatus = filterStatus === "All" || o.status === filterStatus;
-    const matchDate = !filterDate || o.date === filterDate || o.deliveryDate === filterDate;
-    return matchProduct && matchQuery && matchStatus && matchDate;
-  }), [orders, products, filterProductId, query, filterStatus, filterDate]);
+  const filtered = useMemo(() => {
+    const q = query.toLowerCase();
+    return orders.filter((o) => {
+      const items = getOrderItems(o);
+      const matchProduct = filterProductId === "All" || items.some((it) => it.productId === Number(filterProductId));
+      const matchQuery =
+        !q ||
+        o.customer.toLowerCase().includes(q) ||
+        (o.notes && o.notes.toLowerCase().includes(q)) ||
+        items.some((it) => {
+          const p = productMap.get(it.productId);
+          return (p?.name ?? "").toLowerCase().includes(q);
+        });
+      const matchStatus = filterStatus === "All" || o.status === filterStatus;
+      const matchDate = !filterDate || o.date === filterDate || o.deliveryDate === filterDate;
+      return matchProduct && matchQuery && matchStatus && matchDate;
+    });
+  }, [orders, productMap, filterProductId, query, filterStatus, filterDate]);
 
   const quickTabs = useMemo(() => [
     { id: "all", label: "All Orders", count: orders.length },
@@ -4026,10 +3017,9 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
     return true;
   }), [filtered, quickTab, todayStr]);
 
-  const totalFilteredKg = useMemo(() => displayedOrders.reduce((sum, o) => sum + getOrderTotalKg(o, products), 0), [displayedOrders, products]);
-  const totalFilteredBoxes = useMemo(() => displayedOrders.reduce((sum, o) => sum + getOrderTotalBoxes(o, products), 0), [displayedOrders, products]);
-  const totalFilteredPcs = useMemo(() => displayedOrders.reduce((sum, o) => sum + getOrderTotalPcs(o, products), 0), [displayedOrders, products]);
-  const getProduct = (id: number) => products.find((p) => p.id === id);
+  const totalFilteredKg = useMemo(() => displayedOrders.reduce((sum, o) => sum + getOrderTotalKg(o, productMap), 0), [displayedOrders, productMap]);
+  const totalFilteredBoxes = useMemo(() => displayedOrders.reduce((sum, o) => sum + getOrderTotalBoxes(o, productMap), 0), [displayedOrders, productMap]);
+  const totalFilteredPcs = useMemo(() => displayedOrders.reduce((sum, o) => sum + getOrderTotalPcs(o, productMap), 0), [displayedOrders, productMap]);
 
   const groupedOrders = useMemo(() => {
     if (groupBy === "none") return [{ key: "all", title: "All Orders", orders: displayedOrders }];
@@ -4043,7 +3033,6 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
         else pastOrders.push(o);
       });
 
-      // Sort upcoming orders chronologically by handover date ascending (earliest handover first)
       upcomingOrders.sort((a, b) => {
         const dateA = a.deliveryDate || "";
         const dateB = b.deliveryDate || "";
@@ -4052,7 +3041,6 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
         return (a.id || "").localeCompare(b.id || "");
       });
 
-      // Sort past orders by handover date descending (most recent past date first)
       pastOrders.sort((a, b) => {
         const dateA = a.deliveryDate || "";
         const dateB = b.deliveryDate || "";
@@ -4081,7 +3069,7 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
         });
       });
       return Array.from(map.entries()).map(([productId, ords]) => {
-        const prod = products.find((p) => p.id === productId);
+        const prod = productMap.get(productId);
         return { key: `prod-${productId}`, title: prod?.name ?? `Product #${productId}`, orders: ords };
       });
     }
@@ -4092,7 +3080,7 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
       return Array.from(map.entries()).filter(([_, ords]) => ords.length > 0).map(([status, ords]) => ({ key: `status-${status}`, title: status, orders: ords }));
     }
     return [{ key: "all", title: "All Orders", orders: displayedOrders }];
-  }, [displayedOrders, groupBy, todayStr, products]);
+  }, [displayedOrders, groupBy, todayStr, productMap]);
 
   return (
     <>
@@ -4197,12 +3185,15 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
         ) : (
           <div className="mt-6 space-y-7">
             {groupedOrders.map((group) => {
-              const groupKg = group.orders.reduce((sum, o) => sum + getOrderTotalKg(o, products), 0);
-              const groupBoxes = group.orders.reduce((sum, o) => sum + getOrderTotalBoxes(o, products), 0);
-              const groupPcs = group.orders.reduce((sum, o) => sum + getOrderTotalPcs(o, products), 0);
+              const groupKg = group.orders.reduce((sum, o) => sum + getOrderTotalKg(o, productMap), 0);
+              const groupBoxes = group.orders.reduce((sum, o) => sum + getOrderTotalBoxes(o, productMap), 0);
+              const groupPcs = group.orders.reduce((sum, o) => sum + getOrderTotalPcs(o, productMap), 0);
               const isPastOrCompleted = group.key === "past" || group.key === "status-Completed";
               const isCollapsed = quickTab === "completed" ? false : (collapsedGroups[group.key] ?? isPastOrCompleted);
               const style = getGroupHeaderStyle(group.key);
+              const visibleLimit = groupRenderLimits[group.key] ?? 50;
+              const visibleOrders = group.orders.slice(0, visibleLimit);
+              const hasMoreOrders = group.orders.length > visibleOrders.length;
 
               return (
                 <section key={group.key} className="space-y-3">
@@ -4255,7 +3246,7 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
                   {!isCollapsed && (
                     <>
                       <div className="block sm:hidden space-y-3.5">
-                        {group.orders.map((order) => {
+                        {visibleOrders.map((order) => {
                           return (
                             <OrderCard
                               key={order.id}
@@ -4274,7 +3265,7 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
                       </div>
                       <div className="hidden sm:block">
                         <OrdersTable
-                          orders={group.orders}
+                          orders={visibleOrders}
                           products={products}
                           customerLookup={customerLookup}
                           onStatusChange={onStatusChange}
@@ -4285,6 +3276,22 @@ function OrdersPage({ orders, products, customers = [], initialCustomer = null, 
                           onViewItems={setViewingItemsOrder}
                         />
                       </div>
+                      {hasMoreOrders && (
+                        <div className="flex justify-center pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGroupRenderLimits((prev) => ({
+                                ...prev,
+                                [group.key]: (prev[group.key] ?? 50) + 50,
+                              }))
+                            }
+                            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs transition-colors"
+                          >
+                            Show 50 more ({group.orders.length - visibleOrders.length} remaining)
+                          </button>
+                        </div>
+                      )}
                     </>
                   )}
                 </section>
@@ -4352,40 +3359,64 @@ function Dashboard({ orders, products, customers: allCustomersList = [], setActi
 }) {
   const [expandCustomers, setExpandCustomers] = useState(false);
   const [expandedProductId, setExpandedProductId] = useState<number | null>(null);
-  const activeOrders = orders.filter((o) => !["Completed", "Cancelled"].includes(o.status));
-  const totalKg = activeOrders.reduce((sum, o) => sum + getOrderTotalKg(o, products), 0);
-  const totalBoxes = activeOrders.reduce((sum, o) => sum + getOrderTotalBoxes(o, products), 0);
-  const totalPcs = activeOrders.reduce((sum, o) => sum + getOrderTotalPcs(o, products), 0);
-  const activeProductCount = products.filter((p) => p.active).length;
+  const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const activeOrders = useMemo(
+    () => orders.filter((o) => !["Completed", "Cancelled"].includes(o.status)),
+    [orders]
+  );
+  const totalKg = useMemo(() => activeOrders.reduce((sum, o) => sum + getOrderTotalKg(o, productMap), 0), [activeOrders, productMap]);
+  const totalBoxes = useMemo(() => activeOrders.reduce((sum, o) => sum + getOrderTotalBoxes(o, productMap), 0), [activeOrders, productMap]);
+  const totalPcs = useMemo(() => activeOrders.reduce((sum, o) => sum + getOrderTotalPcs(o, productMap), 0), [activeOrders, productMap]);
+  const activeProductCount = useMemo(() => products.filter((p) => p.active).length, [products]);
 
-  const productBreakdown = products.map((p) => {
-    const orderList = activeOrders
-      .filter((o) => getOrderItems(o).some((it) => it.productId === p.id))
-      .sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate));
-    const kg = orderList.reduce((sum, o) => {
-      const it = getOrderItems(o).find((i) => i.productId === p.id);
-      return sum + (Number(it?.qty) || 0);
-    }, 0);
-    return { product: p, kg, count: orderList.length, orders: orderList };
-  }).filter((b) => b.count > 0);
+  const productBreakdown = useMemo(() => {
+    const demandByPid = new Map<number, { kg: number; orders: Order[] }>();
+    for (const o of activeOrders) {
+      for (const it of getOrderItems(o)) {
+        const entry = demandByPid.get(it.productId) ?? { kg: 0, orders: [] };
+        entry.kg += Number(it.qty) || 0;
+        entry.orders.push(o);
+        demandByPid.set(it.productId, entry);
+      }
+    }
+    return products
+      .map((p) => {
+        const entry = demandByPid.get(p.id);
+        if (!entry || entry.orders.length === 0) return null;
+        const sortedOrders = [...entry.orders].sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate));
+        return { product: p, kg: entry.kg, count: sortedOrders.length, orders: sortedOrders };
+      })
+      .filter((b): b is NonNullable<typeof b> => b !== null);
+  }, [products, activeOrders]);
 
-  const statusCounts = STATUS_OPTIONS.reduce((acc, s) => { acc[s] = orders.filter((o) => o.status === s).length; return acc; }, {} as Record<string, number>);
+  const statusCounts = useMemo(() => {
+    const acc: Record<string, number> = {};
+    STATUS_OPTIONS.forEach((s) => { acc[s] = 0; });
+    for (const o of orders) {
+      if (acc[o.status] !== undefined) acc[o.status] += 1;
+    }
+    return acc;
+  }, [orders]);
 
-  const customerMap = new Map<string, { displayName: string; orders: number; kg: number; boxes: number; pcs: number }>();
-  activeOrders.forEach((o) => {
-    const trimmedName = o.customer.trim();
-    const key = trimmedName.toLowerCase();
-    const existing = customerMap.get(key) ?? { displayName: trimmedName, orders: 0, kg: 0, boxes: 0, pcs: 0 };
-    customerMap.set(key, {
-      displayName: existing.displayName,
-      orders: existing.orders + 1,
-      kg: existing.kg + getOrderTotalKg(o, products),
-      boxes: existing.boxes + getOrderTotalBoxes(o, products),
-      pcs: existing.pcs + getOrderTotalPcs(o, products),
+  const { customers, totalCustomerCount } = useMemo(() => {
+    const cMap = new Map<string, { displayName: string; orders: number; kg: number; boxes: number; pcs: number }>();
+    activeOrders.forEach((o) => {
+      const trimmedName = o.customer.trim();
+      const key = trimmedName.toLowerCase();
+      const existing = cMap.get(key) ?? { displayName: trimmedName, orders: 0, kg: 0, boxes: 0, pcs: 0 };
+      cMap.set(key, {
+        displayName: existing.displayName,
+        orders: existing.orders + 1,
+        kg: existing.kg + getOrderTotalKg(o, productMap),
+        boxes: existing.boxes + getOrderTotalBoxes(o, productMap),
+        pcs: existing.pcs + getOrderTotalPcs(o, productMap),
+      });
     });
-  });
-  const customers = Array.from(customerMap.values());
-  const totalCustomerCount = Math.max(allCustomersList.length, customerMap.size);
+    return {
+      customers: Array.from(cMap.values()),
+      totalCustomerCount: Math.max(allCustomersList.length, cMap.size),
+    };
+  }, [activeOrders, productMap, allCustomersList.length]);
 
   return (
     <>
@@ -4882,6 +3913,11 @@ function CustomersPage({
   const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
   const [detailsCustomer, setDetailsCustomer] = useState<Customer | null>(null);
   const [query, setQuery] = useState("");
+  const [visibleLimit, setVisibleLimit] = useState(50);
+  const productMap = useMemo(
+    () => (products ? new Map(products.map((p) => [p.id, p])) : undefined),
+    [products]
+  );
 
   // Customer order stats (case-insensitive matching)
   const customerStats = useMemo(() => {
@@ -4894,16 +3930,16 @@ function CustomersPage({
       if (!["Completed", "Cancelled"].includes(o.status)) {
         cur.activeOrders += 1;
       }
-      cur.totalKg += getOrderTotalKg(o, products);
-      cur.totalBoxes += getOrderTotalBoxes(o, products);
-      cur.totalPcs += getOrderTotalPcs(o, products);
+      cur.totalKg += getOrderTotalKg(o, productMap);
+      cur.totalBoxes += getOrderTotalBoxes(o, productMap);
+      cur.totalPcs += getOrderTotalPcs(o, productMap);
       if (!cur.lastDate || o.date > cur.lastDate) {
         cur.lastDate = o.date;
       }
       map.set(nameKey, cur);
     }
     return map;
-  }, [orders, products]);
+  }, [orders, productMap]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -4917,7 +3953,11 @@ function CustomersPage({
     );
   }, [customers, query]);
 
-  const totalActiveCustomers = Array.from(customerStats.values()).filter((s) => s.activeOrders > 0).length;
+  const visibleCustomers = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
+  const totalActiveCustomers = useMemo(
+    () => Array.from(customerStats.values()).filter((s) => s.activeOrders > 0).length,
+    [customerStats]
+  );
 
   return (
     <>
@@ -5023,7 +4063,7 @@ function CustomersPage({
           <>
             {/* Mobile Line-by-Line List View */}
             <div className="mt-4 block sm:hidden overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs divide-y divide-slate-100">
-              {filtered.map((c) => {
+              {visibleCustomers.map((c) => {
                 const stats = customerStats.get(c.name.trim().toLowerCase());
                 const initials = c.name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
                 return (
@@ -5089,7 +4129,7 @@ function CustomersPage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filtered.map((c) => {
+                  {visibleCustomers.map((c) => {
                     const stats = customerStats.get(c.name.trim().toLowerCase());
                     const initials = c.name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
                     return (
@@ -5153,6 +4193,17 @@ function CustomersPage({
                 </tbody>
               </table>
             </div>
+            {filtered.length > visibleCustomers.length && (
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + 50)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs transition-colors"
+                >
+                  Show 50 more ({filtered.length - visibleCustomers.length} remaining)
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -5285,10 +4336,46 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
         return;
       }
       try {
-        const { data: prodData, error: prodErr } = await client
-          .from("products")
-          .select("id,name,name_tamil,name_sinhala,unit,price,active,image_url,images,description,contents")
-          .order("id", { ascending: true });
+        const fetchCustomers = async () => {
+          try {
+            const { data: cData, error: cErr } = await client
+              .from("customers")
+              .select("id,name,phone,address,notes,created_at")
+              .order("name");
+            if (!cErr && cData && cData.length > 0) {
+              return cData.map((c: any) => ({
+                id: c.id,
+                name: c.name?.trim(),
+                phone: c.phone || undefined,
+                address: c.address || undefined,
+                notes: c.notes || undefined,
+                createdAt: c.created_at || undefined,
+              })).filter((c: Customer) => Boolean(c.name));
+            }
+          } catch {}
+          try {
+            const { data: minData } = await client.from("customers").select("id,name,phone").order("name");
+            if (minData) {
+              return minData.map((c: any) => ({
+                id: c.id,
+                name: c.name?.trim(),
+                phone: c.phone || undefined,
+              })).filter((c: Customer) => Boolean(c.name));
+            }
+          } catch {}
+          return [] as Customer[];
+        };
+
+        const [prodRes, ordRes, remoteCust] = await Promise.all([
+          client
+            .from("products")
+            .select("id,name,name_tamil,name_sinhala,unit,price,active,image_url,images,description,contents")
+            .order("id", { ascending: true }),
+          client.from("orders").select("*").order("created_at", { ascending: false }),
+          fetchCustomers(),
+        ]);
+
+        const { data: prodData, error: prodErr } = prodRes;
         if (prodErr) throw prodErr;
         if (prodData && prodData.length > 0) {
           const loadedProducts: Product[] = prodData.map((p: any) => {
@@ -5309,7 +4396,6 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
             };
           });
 
-          // Deduplicate products by lowercase name so duplicates in database never double up
           const mapByName = new Map<string, Product>();
           for (const p of loadedProducts) {
             const key = p.name.trim().toLowerCase();
@@ -5321,7 +4407,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
                 ...existing,
                 ...p,
                 imageUrl: p.imageUrl || existing.imageUrl,
-                images: (p.images && p.images.length > 0) ? p.images : existing.images,
+                images: p.images && p.images.length > 0 ? p.images : existing.images,
                 description: p.description || existing.description,
                 contents: p.contents || existing.contents,
                 nameTamil: p.nameTamil || existing.nameTamil,
@@ -5337,7 +4423,8 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
         } else {
           setProducts([]);
         }
-        const { data: ordData, error: ordErr } = await client.from("orders").select("*").order("created_at", { ascending: false });
+
+        const { data: ordData, error: ordErr } = ordRes;
         if (ordErr) throw ordErr;
         let loadedOrders: Order[] = [];
         if (ordData && ordData.length > 0) {
@@ -5345,7 +4432,6 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
             const parsedMeta = parseDhuniyaData(o.notes);
             let parsedItems: OrderItem[] = [];
 
-            // 1. Dedicated o.items column
             if (o.items) {
               try {
                 const raw = typeof o.items === "string" ? JSON.parse(o.items) : o.items;
@@ -5359,7 +4445,6 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
               } catch {}
             }
 
-            // 2. Embedded items in notes
             if (parsedItems.length === 0 && parsedMeta.items && Array.isArray(parsedMeta.items)) {
               parsedItems = parsedMeta.items.map((it: any) => ({
                 productId: Number(it.productId ?? it.product_id),
@@ -5368,7 +4453,6 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
               })).filter((it: OrderItem) => Boolean(it.productId && it.qty));
             }
 
-            // 3. Legacy single product fallback
             if (parsedItems.length === 0 && o.product_id) {
               parsedItems = [{
                 productId: Number(o.product_id),
@@ -5415,34 +4499,6 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
         }
 
         setOrders(loadedOrders);
-
-        // Load customers from Supabase only
-        let remoteCust: Customer[] = [];
-        try {
-          const { data: cData } = await client.from("customers").select("id,name,phone,address,notes,created_at").order("name");
-          if (cData && cData.length > 0) {
-            remoteCust = cData.map((c: any) => ({
-              id: c.id,
-              name: c.name?.trim(),
-              phone: c.phone || undefined,
-              address: c.address || undefined,
-              notes: c.notes || undefined,
-              createdAt: c.created_at || undefined,
-            })).filter((c: Customer) => Boolean(c.name));
-          }
-        } catch {
-          try {
-            const { data: minData } = await client.from("customers").select("id,name,phone").order("name");
-            if (minData) {
-              remoteCust = minData.map((c: any) => ({
-                id: c.id,
-                name: c.name?.trim(),
-                phone: c.phone || undefined,
-              })).filter((c: Customer) => Boolean(c.name));
-            }
-          } catch { }
-        }
-
         setCustomers(remoteCust.sort((a, b) => a.name.localeCompare(b.name)));
       } catch (err: any) {
         console.error("Error loading Supabase data:", err);
@@ -5608,11 +4664,15 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       try {
         const { error } = await client.from("products").delete().eq("id", id);
         if (error) throw error;
-        for (const child of orphanedChildren) {
-          await client
-            .from("products")
-            .update({ description: encodeProductDescription(child.description, null) })
-            .eq("id", child.id);
+        if (orphanedChildren.length > 0) {
+          await Promise.all(
+            orphanedChildren.map((child) =>
+              client
+                .from("products")
+                .update({ description: encodeProductDescription(child.description, null) })
+                .eq("id", child.id)
+            )
+          );
         }
       } catch (err: any) {
         addToast("error", `Supabase delete failed: ${err.message}`);
@@ -6178,7 +5238,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
         </button>
       </nav>
 
-      {invoiceOrder && (<Invoice order={invoiceOrder} products={products} customers={customers} onClose={() => setInvoiceOrder(null)} />)}
+      {invoiceOrder && (<LazyInvoiceModal order={invoiceOrder} products={products} customers={customers} onClose={() => setInvoiceOrder(null)} />)}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
