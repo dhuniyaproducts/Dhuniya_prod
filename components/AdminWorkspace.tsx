@@ -495,6 +495,21 @@ function PageHeader({ title, onMenu, action }: { title: string; onMenu?: () => v
   );
 }
 
+const modalBackStack: Array<{ key: string; onClose: () => void }> = [];
+let pendingProgrammaticBacks = 0;
+let modalPopListenerAttached = false;
+
+function handleGlobalModalPopState() {
+  if (pendingProgrammaticBacks > 0) {
+    pendingProgrammaticBacks--;
+    return;
+  }
+  const top = modalBackStack[modalBackStack.length - 1];
+  if (top) {
+    top.onClose();
+  }
+}
+
 function useModalBackHandler(isOpen: boolean, onClose: () => void) {
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -502,23 +517,34 @@ function useModalBackHandler(isOpen: boolean, onClose: () => void) {
   }, [onClose]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || typeof window === "undefined") return;
+
+    if (!modalPopListenerAttached) {
+      window.addEventListener("popstate", handleGlobalModalPopState);
+      modalPopListenerAttached = true;
+    }
 
     const modalStateKey = "modal_" + Math.random().toString(36).substring(2, 9);
+    modalBackStack.push({
+      key: modalStateKey,
+      onClose: () => onCloseRef.current(),
+    });
+
     try {
-      window.history.pushState({ [modalStateKey]: true }, "");
+      const existingState =
+        typeof window.history.state === "object" && window.history.state !== null
+          ? window.history.state
+          : {};
+      window.history.pushState({ ...existingState, __dhuniyaModalKey: modalStateKey }, "");
     } catch {}
 
-    const handlePopState = () => {
-      onCloseRef.current();
-    };
-
-    window.addEventListener("popstate", handlePopState);
-
     return () => {
-      window.removeEventListener("popstate", handlePopState);
+      const idx = modalBackStack.findIndex((m) => m.key === modalStateKey);
+      if (idx !== -1) modalBackStack.splice(idx, 1);
+
       try {
-        if (window.history.state && window.history.state[modalStateKey]) {
+        if (window.history.state && window.history.state.__dhuniyaModalKey === modalStateKey) {
+          pendingProgrammaticBacks++;
           window.history.back();
         }
       } catch {}
