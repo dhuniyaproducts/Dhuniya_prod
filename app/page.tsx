@@ -363,7 +363,7 @@ export default function PublicPage() {
           price: Number(p.price),
           active: Boolean(p.active),
           imageUrl: p.image_url || undefined,
-          images: Array.isArray(p.images) ? p.images : (p.images ? JSON.parse(p.images) : []),
+          images: Array.isArray(p.images) ? p.images : (p.images ? (() => { try { return JSON.parse(p.images); } catch { return []; } })() : []),
           description: p.description || undefined,
           contents: p.contents || undefined,
         }));

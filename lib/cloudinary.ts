@@ -1,6 +1,7 @@
 /**
- * Cloudinary helper functions for Dhuniya Products
+ * Cloudinary helper functions for Duniya Products
  */
+import { getSupabase } from "@/lib/supabase";
 
 export function getCloudinaryPublicId(url?: string): string | null {
   if (!url || typeof url !== "string" || !url.includes("cloudinary.com")) return null;
@@ -26,9 +27,18 @@ export async function deleteCloudinaryImage(imageUrl?: string): Promise<boolean>
   if (!publicId) return false;
 
   try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const client = getSupabase();
+    if (client) {
+      const { data: { session } } = await client.auth.getSession();
+      if (session?.access_token) {
+        headers["Authorization"] = `Bearer ${session.access_token}`;
+      }
+    }
+
     const res = await fetch("/api/cloudinary/delete", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ publicId, imageUrl }),
     });
     if (!res.ok) {

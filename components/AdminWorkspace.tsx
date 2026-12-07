@@ -7,7 +7,6 @@ import CloudinaryUpload from "@/components/CloudinaryUpload";
 import { deleteCloudinaryImage, optimizeImageUrl } from "@/lib/cloudinary";
 import {
   ArrowRight,
-  Bell,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -242,6 +241,14 @@ export const formatWhatsAppPhone = (raw?: string | null): string | null => {
   return digits.length >= 9 ? digits : null;
 };
 
+export const formatVolumeSummary = (kg: number, boxes: number, pcs: number): string => {
+  const parts: string[] = [];
+  if (kg > 0) parts.push(`${kg.toFixed(2)} kg`);
+  if (boxes > 0) parts.push(`${boxes} ${boxes === 1 ? "box" : "boxes"}`);
+  if (pcs > 0) parts.push(`${pcs} pcs`);
+  return parts.length > 0 ? parts.join(" + ") : "0 kg";
+};
+
 
 export const STATUS_OPTIONS = [
   "Pending",
@@ -447,13 +454,6 @@ function PageHeader({ title, onMenu, action }: { title: string; onMenu?: () => v
           <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
           <span className="font-medium">Duniya Live</span>
         </div>
-        <button
-          className="relative flex size-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors active:scale-95"
-          aria-label="Notifications"
-        >
-          <Bell className="size-[17px]" />
-          <span className="absolute right-2 top-2 size-2 rounded-full bg-amber-500 ring-2 ring-white" />
-        </button>
         {action}
       </div>
     </header>
@@ -461,6 +461,11 @@ function PageHeader({ title, onMenu, action }: { title: string; onMenu?: () => v
 }
 
 function useModalBackHandler(isOpen: boolean, onClose: () => void) {
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (!isOpen) return;
 
@@ -470,7 +475,7 @@ function useModalBackHandler(isOpen: boolean, onClose: () => void) {
     } catch {}
 
     const handlePopState = () => {
-      onClose();
+      onCloseRef.current();
     };
 
     window.addEventListener("popstate", handlePopState);
@@ -483,7 +488,7 @@ function useModalBackHandler(isOpen: boolean, onClose: () => void) {
         }
       } catch {}
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 }
 
 function ConfirmDialog({ title, message, onConfirm, onCancel }: { title: string; message: string; onConfirm: () => void; onCancel: () => void }) {
@@ -618,8 +623,10 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
   const items = getOrderItems(order);
   const rawLineItems = items.map((item) => {
     const prod = products.find((p) => p.id === item.productId);
-    const unitPrice = item.rate ?? prod?.price ?? 0;
+    const standardPrice = prod?.price ?? 0;
+    const unitPrice = item.rate ?? standardPrice;
     const amount = item.qty * unitPrice;
+    const actualAmount = item.qty * (standardPrice > 0 ? standardPrice : unitPrice);
     const isWhole = isWholeNumberUnit(prod?.unit);
     const displayQty = isWhole ? Math.round(Number(item.qty)) : item.qty;
     return {
@@ -628,7 +635,9 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
       unit: prod?.unit ?? "kg",
       qty: displayQty as number,
       rate: unitPrice,
+      standardPrice,
       amount,
+      actualAmount,
     };
   });
   // Merge duplicate products (same productId) by summing qty & amount
@@ -637,12 +646,15 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
     if (existing) {
       existing.qty = existing.qty + item.qty;
       existing.amount += item.amount;
+      existing.actualAmount += item.actualAmount;
     } else {
       acc.push({ ...item });
     }
     return acc;
   }, [] as typeof rawLineItems);
   const total = lineItems.reduce((sum, item) => sum + item.amount, 0);
+  const actualTotal = lineItems.reduce((sum, item) => sum + item.actualAmount, 0);
+  const discountAmount = Math.max(0, actualTotal - total);
   const amtPaid = order.amountPaid ?? 0;
   const balance = Math.max(0, total - amtPaid);
   const isFullyPaid = amtPaid >= total && total > 0;
@@ -656,7 +668,8 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
   const rowHeight = 44;
   const baseHeight = 440;
   const notesHeight = cleanNotes ? 44 : 0;
-  const totalHeight = baseHeight + (lineItems.length * rowHeight) + notesHeight;
+  const discountHeight = discountAmount > 0 ? 54 : 0;
+  const totalHeight = baseHeight + (lineItems.length * rowHeight) + notesHeight + discountHeight;
 
   canvas.width = width;
   canvas.height = totalHeight;
@@ -777,6 +790,12 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
     ctx.fillStyle = "#0f172a";
     ctx.font = "bold 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
     ctx.fillText(item.name, 110, currentY + 27);
+    if (item.standardPrice > 0 && item.rate !== item.standardPrice) {
+      const nameWidth = ctx.measureText(item.name).width;
+      ctx.fillStyle = "#64748b";
+      ctx.font = "13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+      ctx.fillText(` (${money(item.standardPrice)})`, 110 + nameWidth, currentY + 27);
+    }
 
     ctx.textAlign = "right";
     ctx.fillStyle = "#334155";
@@ -795,8 +814,31 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
     currentY += rowHeight;
   });
 
-  // Grand Total & Payment Summary
-  currentY += 20;
+  // Grand Total & Discount & Payment Summary
+  currentY += 18;
+  if (discountAmount > 0) {
+    ctx.fillStyle = "#64748b";
+    ctx.font = "14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillText("Actual Total:", width - 360, currentY + 4);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#475569";
+    ctx.font = "600 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillText(money(actualTotal), width - 48, currentY + 4);
+    ctx.textAlign = "left";
+
+    currentY += 24;
+    ctx.fillStyle = "#059669";
+    ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillText("Discount:", width - 360, currentY + 4);
+
+    ctx.textAlign = "right";
+    ctx.fillText(`- ${money(discountAmount)}`, width - 48, currentY + 4);
+    ctx.textAlign = "left";
+
+    currentY += 16;
+  }
+
   ctx.strokeStyle = "#0f172a";
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -910,8 +952,10 @@ function Invoice({ order, products, customers, onClose }: {
   const items = getOrderItems(order);
   const rawLineItems = items.map((item) => {
     const prod = products.find((p) => p.id === item.productId);
-    const unitPrice = item.rate ?? prod?.price ?? 0;
+    const standardPrice = prod?.price ?? 0;
+    const unitPrice = item.rate ?? standardPrice;
     const amount = item.qty * unitPrice;
+    const actualAmount = item.qty * (standardPrice > 0 ? standardPrice : unitPrice);
     const isWhole = isWholeNumberUnit(prod?.unit);
     const displayQty = isWhole ? Math.round(Number(item.qty)) : item.qty;
     return {
@@ -921,7 +965,9 @@ function Invoice({ order, products, customers, onClose }: {
       unit: prod?.unit ?? "kg",
       qty: displayQty as number,
       rate: unitPrice,
+      standardPrice,
       amount,
+      actualAmount,
     };
   });
   // Merge duplicate products (same productId) by summing qty & amount
@@ -930,12 +976,15 @@ function Invoice({ order, products, customers, onClose }: {
     if (existing) {
       existing.qty = existing.qty + item.qty;
       existing.amount += item.amount;
+      existing.actualAmount += item.actualAmount;
     } else {
       acc.push({ ...item });
     }
     return acc;
   }, [] as typeof rawLineItems);
   const total = lineItems.reduce((sum, item) => sum + item.amount, 0);
+  const actualTotal = lineItems.reduce((sum, item) => sum + item.actualAmount, 0);
+  const discountAmount = Math.max(0, actualTotal - total);
 
   const handleSaveImage = async () => {
     setIsGenerating(true);
@@ -1029,7 +1078,8 @@ function Invoice({ order, products, customers, onClose }: {
           ? `Advance Paid: ${money(amtPaid)} | Balance Due: ${money(balance)}`
           : `Total Amount: ${money(total)}`;
 
-      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\nDate: ${dateLabel(getTodayStr())}\nTotal: ${money(total)}\n${paymentLine}\n\nThank you for your order!`;
+      const discountLine = discountAmount > 0 ? `\nActual Total: ${money(actualTotal)}\nDiscount: - ${money(discountAmount)}` : "";
+      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\nDate: ${dateLabel(getTodayStr())}${discountLine}\nTotal: ${money(total)}\n${paymentLine}\n\nThank you for your order!`;
       const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
       window.open(waUrl, "_blank", "noopener,noreferrer");
 
@@ -1178,7 +1228,14 @@ function Invoice({ order, products, customers, onClose }: {
             {lineItems.map((item, idx) => (
               <div key={idx} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
                 <div className="flex items-start justify-between gap-3">
-                  <p className="text-sm font-bold text-slate-900">{item.name}</p>
+                  <p className="text-sm font-bold text-slate-900">
+                    {item.name}
+                    {item.standardPrice > 0 && item.rate !== item.standardPrice && (
+                      <span className="ml-1.5 text-xs font-medium text-slate-500">
+                        ({money(item.standardPrice)})
+                      </span>
+                    )}
+                  </p>
                   <p className="text-sm font-extrabold text-slate-900">{money(item.amount)}</p>
                 </div>
                 <div className="flex items-center justify-between text-xs text-slate-600 font-medium">
@@ -1205,7 +1262,14 @@ function Invoice({ order, products, customers, onClose }: {
                 <tbody className="divide-y divide-slate-100">
                   {lineItems.map((item, idx) => (
                     <tr key={idx} className="hover:bg-slate-50/50">
-                      <td className="px-3.5 py-2.5 font-bold text-slate-900">{item.name}</td>
+                      <td className="px-3.5 py-2.5 font-bold text-slate-900">
+                        {item.name}
+                        {item.standardPrice > 0 && item.rate !== item.standardPrice && (
+                          <span className="ml-1.5 text-xs font-medium text-slate-500">
+                            ({money(item.standardPrice)})
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3.5 py-2.5 text-right font-medium text-slate-700">{item.qty} {item.unit}</td>
                       <td className="px-3.5 py-2.5 text-right text-slate-600">{money(item.rate)}</td>
                       <td className="px-3.5 py-2.5 text-right font-black text-slate-900">{money(item.amount)}</td>
@@ -1216,9 +1280,21 @@ function Invoice({ order, products, customers, onClose }: {
             </div>
           </div>
 
-          {/* Grand Total & Payment Summary */}
+          {/* Grand Total & Discount & Payment Summary */}
           <div className="flex justify-end pt-2">
             <div className="w-full sm:max-w-[300px] rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2">
+              {discountAmount > 0 && (
+                <div className="space-y-1 pb-2 border-b border-slate-200/80 text-xs">
+                  <div className="flex items-center justify-between text-slate-500">
+                    <span>Actual Total:</span>
+                    <span className="font-semibold line-through">{money(actualTotal)}</span>
+                  </div>
+                  <div className="flex items-center justify-between font-bold text-emerald-700">
+                    <span>Discount:</span>
+                    <span>- {money(discountAmount)}</span>
+                  </div>
+                </div>
+              )}
               <div className="flex items-center justify-between text-sm sm:text-base font-bold text-slate-900">
                 <span>Grand Total:</span>
                 <span className="text-xl sm:text-2xl font-black text-amber-600">{money(total)}</span>
@@ -2430,7 +2506,21 @@ function OrderModal({ initial, products, customers = [], initialCustomer, onSave
 
   const totalKg = items.reduce((sum, it) => {
     const p = products.find((prod) => prod.id === Number(it.productId));
-    return p?.unit === "kg" ? sum + (Number(it.qty) || 0) : sum;
+    if (p) {
+      if (isGramUnit(p.unit)) return sum + ((Number(it.qty) || 0) / 1000);
+      if (!isKgUnit(p.unit)) return sum;
+    }
+    return sum + (Number(it.qty) || 0);
+  }, 0);
+
+  const totalBoxes = items.reduce((sum, it) => {
+    const p = products.find((prod) => prod.id === Number(it.productId));
+    return p && isBoxUnit(p.unit) ? sum + Math.round(Number(it.qty) || 0) : sum;
+  }, 0);
+
+  const totalPcs = items.reduce((sum, it) => {
+    const p = products.find((prod) => prod.id === Number(it.productId));
+    return p && isPcsUnit(p.unit) ? sum + Math.round(Number(it.qty) || 0) : sum;
   }, 0);
 
   return (
@@ -2644,7 +2734,7 @@ function OrderModal({ initial, products, customers = [], initialCustomer, onSave
                 <div>
                   <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-amber-800">Order Total</p>
                   <p className="text-xs text-amber-700 font-medium">
-                    {items.length} product{items.length !== 1 ? "s" : ""} {totalKg > 0 ? `· ${totalKg.toFixed(2)} kg total` : ""}
+                    {items.length} product{items.length !== 1 ? "s" : ""} · {formatVolumeSummary(totalKg, totalBoxes, totalPcs)}
                   </p>
                 </div>
                 <p className="text-xl sm:text-2xl font-black text-amber-950">
@@ -3489,12 +3579,20 @@ function Dashboard({ orders, products, customers: allCustomersList = [], setActi
 
   const statusCounts = STATUS_OPTIONS.reduce((acc, s) => { acc[s] = orders.filter((o) => o.status === s).length; return acc; }, {} as Record<string, number>);
 
-  const customerMap = new Map<string, { orders: number; kg: number }>();
+  const customerMap = new Map<string, { displayName: string; orders: number; kg: number; boxes: number; pcs: number }>();
   activeOrders.forEach((o) => {
-    const existing = customerMap.get(o.customer) ?? { orders: 0, kg: 0 };
-    customerMap.set(o.customer, { orders: existing.orders + 1, kg: existing.kg + getOrderTotalKg(o, products) });
+    const trimmedName = o.customer.trim();
+    const key = trimmedName.toLowerCase();
+    const existing = customerMap.get(key) ?? { displayName: trimmedName, orders: 0, kg: 0, boxes: 0, pcs: 0 };
+    customerMap.set(key, {
+      displayName: existing.displayName,
+      orders: existing.orders + 1,
+      kg: existing.kg + getOrderTotalKg(o, products),
+      boxes: existing.boxes + getOrderTotalBoxes(o, products),
+      pcs: existing.pcs + getOrderTotalPcs(o, products),
+    });
   });
-  const customers = Array.from(customerMap.entries());
+  const customers = Array.from(customerMap.values());
   const totalCustomerCount = Math.max(allCustomersList.length, customerMap.size);
 
   return (
@@ -3727,16 +3825,16 @@ function Dashboard({ orders, products, customers: allCustomersList = [], setActi
               )}
             </div>
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm divide-y divide-slate-100">
-              {(expandCustomers ? customers : customers.slice(0, 5)).map(([name, data]) => (
-                <div key={name} className="flex items-center justify-between gap-3 p-4 sm:px-6 sm:py-4 hover:bg-slate-50/80 transition-colors">
+              {(expandCustomers ? customers : customers.slice(0, 5)).map((data) => (
+                <div key={data.displayName} className="flex items-center justify-between gap-3 p-4 sm:px-6 sm:py-4 hover:bg-slate-50/80 transition-colors">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-900 font-bold text-sm">{name.charAt(0).toUpperCase()}</div>
-                    <p className="font-bold text-slate-900 truncate">{name}</p>
+                    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-900 font-bold text-sm">{data.displayName.charAt(0).toUpperCase()}</div>
+                    <p className="font-bold text-slate-900 truncate">{data.displayName}</p>
                   </div>
                   <div className="flex items-center gap-4 shrink-0 text-right">
                     <div>
                       <p className="text-xs font-bold text-slate-900">{data.orders} order{data.orders !== 1 ? "s" : ""}</p>
-                      <p className="text-[10px] text-slate-400">{data.kg.toFixed(2)} kg total</p>
+                      <p className="text-[10px] text-slate-400">{formatVolumeSummary(data.kg, data.boxes, data.pcs)} total</p>
                     </div>
                     <button onClick={() => setActive("Orders")} className="text-xs font-bold text-amber-600 hover:text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
                       View →
@@ -3860,7 +3958,7 @@ function CustomerModal({ initial, onSave, onClose }: {
 
 function CustomerDetailsModal({ customer, stats, onCreateOrder, onEdit, onClose }: {
   customer: Customer;
-  stats?: { totalOrders: number; activeOrders: number; totalKg: number; lastDate: string };
+  stats?: { totalOrders: number; activeOrders: number; totalKg: number; totalBoxes: number; totalPcs: number; lastDate: string };
   onCreateOrder: (name: string) => void;
   onEdit: (c: Customer) => void;
   onClose: () => void;
@@ -3933,7 +4031,9 @@ function CustomerDetailsModal({ customer, stats, onCreateOrder, onEdit, onClose 
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3 text-center shadow-2xs">
               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Volume</p>
-              <p className="text-xl font-black text-amber-700 mt-0.5">{(stats?.totalKg ?? 0).toFixed(1)} <span className="text-xs font-bold">kg</span></p>
+              <p className="text-sm sm:text-base font-black text-amber-700 mt-1">
+                {stats ? formatVolumeSummary(stats.totalKg, stats.totalBoxes, stats.totalPcs) : "0 kg"}
+              </p>
               <p className="text-[10px] text-slate-400">{stats?.lastDate ? `Last: ${dateLabel(stats.lastDate)}` : "No orders"}</p>
             </div>
           </div>
@@ -3991,22 +4091,24 @@ function CustomersPage({
   const [detailsCustomer, setDetailsCustomer] = useState<Customer | null>(null);
   const [query, setQuery] = useState("");
 
-  // Customer order stats
+  // Customer order stats (case-insensitive matching)
   const customerStats = useMemo(() => {
-    const map = new Map<string, { totalOrders: number; activeOrders: number; totalKg: number; lastDate: string }>();
+    const map = new Map<string, { totalOrders: number; activeOrders: number; totalKg: number; totalBoxes: number; totalPcs: number; lastDate: string }>();
     for (const o of orders) {
-      const name = o.customer?.trim();
-      if (!name) continue;
-      const cur = map.get(name) ?? { totalOrders: 0, activeOrders: 0, totalKg: 0, lastDate: "" };
+      const nameKey = o.customer?.trim().toLowerCase();
+      if (!nameKey) continue;
+      const cur = map.get(nameKey) ?? { totalOrders: 0, activeOrders: 0, totalKg: 0, totalBoxes: 0, totalPcs: 0, lastDate: "" };
       cur.totalOrders += 1;
       if (!["Completed", "Cancelled"].includes(o.status)) {
         cur.activeOrders += 1;
       }
       cur.totalKg += getOrderTotalKg(o, products);
+      cur.totalBoxes += getOrderTotalBoxes(o, products);
+      cur.totalPcs += getOrderTotalPcs(o, products);
       if (!cur.lastDate || o.date > cur.lastDate) {
         cur.lastDate = o.date;
       }
-      map.set(name, cur);
+      map.set(nameKey, cur);
     }
     return map;
   }, [orders, products]);
@@ -4130,7 +4232,7 @@ function CustomersPage({
             {/* Mobile Line-by-Line List View */}
             <div className="mt-4 block sm:hidden overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs divide-y divide-slate-100">
               {filtered.map((c) => {
-                const stats = customerStats.get(c.name.trim());
+                const stats = customerStats.get(c.name.trim().toLowerCase());
                 const initials = c.name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
                 return (
                   <div key={c.id ?? c.name} className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 hover:bg-slate-50/80 transition-colors">
@@ -4196,7 +4298,7 @@ function CustomersPage({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filtered.map((c) => {
-                    const stats = customerStats.get(c.name.trim());
+                    const stats = customerStats.get(c.name.trim().toLowerCase());
                     const initials = c.name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
                     return (
                       <tr key={c.id ?? c.name} className="hover:bg-slate-50/80 transition-colors">
@@ -4222,7 +4324,7 @@ function CustomersPage({
                           {stats && stats.totalOrders > 0 ? (
                             <div>
                               <span className="font-bold text-slate-900">{stats.totalOrders} order{stats.totalOrders !== 1 ? "s" : ""}</span>
-                              <span className="text-xs text-slate-500 block">({stats.totalKg.toFixed(1)} kg total)</span>
+                              <span className="text-xs text-slate-500 block">({formatVolumeSummary(stats.totalKg, stats.totalBoxes, stats.totalPcs)} total)</span>
                             </div>
                           ) : (
                             <span className="text-xs font-medium text-slate-400">No orders yet</span>
@@ -4266,7 +4368,7 @@ function CustomersPage({
       {detailsCustomer && (
         <CustomerDetailsModal
           customer={detailsCustomer}
-          stats={customerStats.get(detailsCustomer.name.trim())}
+          stats={customerStats.get(detailsCustomer.name.trim().toLowerCase())}
           onCreateOrder={onCreateOrder}
           onEdit={(c) => {
             setEditCustomer(c);
@@ -4325,7 +4427,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [initialProductFilter, setInitialProductFilter] = useState<number | null>(null);
 
-  // Sync tab changes with URL
+  // Sync tab changes with URL & support browser back/forward navigation
   const setActive = (tab: "Dashboard" | "Orders" | "Products" | "Customers" | string) => {
     const validTab = tab as "Dashboard" | "Orders" | "Products" | "Customers";
     setActiveState(validTab);
@@ -4334,6 +4436,19 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       window.history.pushState(null, "", targetPath);
     }
   };
+
+  useEffect(() => {
+    const syncTabFromUrl = () => {
+      if (typeof window === "undefined") return;
+      const p = window.location.pathname;
+      if (p.startsWith("/orders")) setActiveState("Orders");
+      else if (p.startsWith("/products")) setActiveState("Products");
+      else if (p.startsWith("/customers")) setActiveState("Customers");
+      else if (p.startsWith("/dashboard")) setActiveState("Dashboard");
+    };
+    window.addEventListener("popstate", syncTabFromUrl);
+    return () => window.removeEventListener("popstate", syncTabFromUrl);
+  }, []);
 
   const addToast = (type: "success" | "error" | "info", message: string) => {
     const id = Math.random().toString(36).slice(2);
@@ -4599,10 +4714,16 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
     const prevProducts = [...products];
     const current = products.find((p) => p.id === id);
 
-    // If existing image changed or was cleared, delete the old image from Cloudinary
+    // Clean up replaced main image or removed gallery images from Cloudinary on save
     if (current?.imageUrl && current.imageUrl !== data.imageUrl) {
       deleteCloudinaryImage(current.imageUrl);
     }
+    const nextGallery = new Set(data.images ?? []);
+    (current?.images ?? []).forEach((imgUrl) => {
+      if (imgUrl && !nextGallery.has(imgUrl) && imgUrl !== data.imageUrl) {
+        deleteCloudinaryImage(imgUrl);
+      }
+    });
 
     const updatedProduct: Product = {
       id,
@@ -4657,10 +4778,13 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
     const prevProducts = [...products];
     const target = products.find((p) => p.id === id);
 
-    // Delete image from Cloudinary storage to save quota
+    // Delete main & gallery images from Cloudinary storage to save quota
     if (target?.imageUrl) {
       deleteCloudinaryImage(target.imageUrl);
     }
+    (target?.images ?? []).forEach((imgUrl) => {
+      if (imgUrl) deleteCloudinaryImage(imgUrl);
+    });
 
     setProducts((prev) => prev.filter((p) => p.id !== id));
     addToast("info", `Deleted "${target?.name ?? "Sweet"}"`);
@@ -4701,6 +4825,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       amountPaid: 0,
       paymentStatus: "Unpaid",
     };
+    const prevOrders = [...orders];
     setOrders((prev) => [newOrder, ...prev]);
 
     // Auto-save customer name, phone, address for dropdown & directory reuse
@@ -4749,20 +4874,23 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       }
     }
 
-    addToast("success", `Order placed for ${newOrder.customer}`);
     const client = getSupabase();
-    if (client) {
-      try {
-        const metaTag = encodeDhuniyaData({
-          items: newOrder.items,
-          amountPaid: newOrder.amountPaid ?? 0,
-          paymentStatus: newOrder.paymentStatus ?? "Unpaid",
-        });
-        const combinedNotes = newOrder.notes ? `${newOrder.notes}\n${metaTag}` : metaTag;
+    if (!client) {
+      addToast("success", `Order placed for ${newOrder.customer}`);
+      return;
+    }
 
-        // Try inserting with items, amount_paid, payment_status
-        let { error } = await client.from("orders").insert({
-          id: newOrder.id,
+    try {
+      const metaTag = encodeDhuniyaData({
+        items: newOrder.items,
+        amountPaid: newOrder.amountPaid ?? 0,
+        paymentStatus: newOrder.paymentStatus ?? "Unpaid",
+      });
+      const combinedNotes = newOrder.notes ? `${newOrder.notes}\n${metaTag}` : metaTag;
+
+      const tryInsert = async (orderId: string) => {
+        let res = await client.from("orders").insert({
+          id: orderId,
           date: newOrder.date,
           delivery_date: newOrder.deliveryDate,
           customer: newOrder.customer,
@@ -4779,10 +4907,9 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
         });
 
         // Fallback: table might not have dedicated items/payment columns yet, so notes holds them safely
-        if (error) {
-          console.warn("Supabase direct insert notice, attempting schema fallback:", error.message);
+        if (res.error && (res.error.message?.includes("column") || res.error.code === "PGRST204")) {
           const fbPayload: any = {
-            id: newOrder.id,
+            id: orderId,
             date: newOrder.date,
             delivery_date: newOrder.deliveryDate,
             customer: newOrder.customer,
@@ -4794,23 +4921,34 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
             phone: newOrder.phone ?? null,
             address: newOrder.address ?? null,
           };
-          const fb = await client.from("orders").insert(fbPayload);
-          error = fb.error;
+          res = await client.from("orders").insert(fbPayload);
 
-          if (error) {
+          if (res.error && (res.error.message?.includes("column") || res.error.code === "PGRST204")) {
             delete fbPayload.phone;
             delete fbPayload.address;
-            const fb2 = await client.from("orders").insert(fbPayload);
-            error = fb2.error;
+            res = await client.from("orders").insert(fbPayload);
           }
         }
+        return res.error;
+      };
 
-        if (error) {
-          console.warn("Supabase order insert note:", error.message);
+      let finalId = newOrder.id;
+      let insertError = await tryInsert(finalId);
+
+      // Handle concurrent tab/device ID collision by retrying once with a unique timestamp ID
+      if (insertError && (insertError.code === "23505" || insertError.message?.toLowerCase().includes("duplicate"))) {
+        finalId = `ORD-${Date.now().toString().slice(-6)}`;
+        insertError = await tryInsert(finalId);
+        if (!insertError) {
+          setOrders((prev) => prev.map((o) => (o.id === newOrder.id ? { ...o, id: finalId } : o)));
         }
-      } catch (err: any) {
-        console.warn("Supabase network error:", err.message);
       }
+
+      if (insertError) throw insertError;
+      addToast("success", `Order placed for ${newOrder.customer}`);
+    } catch (err: any) {
+      setOrders(prevOrders);
+      addToast("error", `Failed to save order: ${err.message || "Database error"}`);
     }
   };
 
@@ -4854,8 +4992,8 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       rate: primaryItem?.rate,
       deliveryDate: data.deliveryDate,
       notes: cleanUserNotes,
-      phone: data.phone?.trim() || current?.phone || undefined,
-      address: data.address?.trim() || current?.address || undefined,
+      phone: data.phone?.trim() || undefined,
+      address: data.address?.trim() || undefined,
       status: current?.status ?? "Pending",
       amountPaid: prevAmountPaid,
       paymentStatus: newPaymentStatus,
@@ -4908,21 +5046,38 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
       }
     }
 
-    addToast("success", `Order updated`);
     const client = getSupabase();
-    if (client) {
-      try {
-        const cleanExistingNote = parseDhuniyaData(data.notes).cleanNotes || "";
-        const metaTag = encodeDhuniyaData({
-          items: updatedOrder.items,
-          amountPaid: updatedOrder.amountPaid ?? 0,
-          paymentStatus: updatedOrder.paymentStatus ?? "Unpaid",
-        });
-        const combinedNotes = cleanExistingNote ? `${cleanExistingNote}\n${metaTag}` : metaTag;
+    if (!client) {
+      addToast("success", `Order updated`);
+      return;
+    }
 
-        let { error } = await client.from("orders").update({
+    try {
+      const cleanExistingNote = parseDhuniyaData(data.notes).cleanNotes || "";
+      const metaTag = encodeDhuniyaData({
+        items: updatedOrder.items,
+        amountPaid: updatedOrder.amountPaid ?? 0,
+        paymentStatus: updatedOrder.paymentStatus ?? "Unpaid",
+      });
+      const combinedNotes = cleanExistingNote ? `${cleanExistingNote}\n${metaTag}` : metaTag;
+
+      let { error } = await client.from("orders").update({
+        customer: data.customer.trim(),
+        items: updatedOrder.items,
+        product_id: updatedOrder.productId || null,
+        qty: updatedOrder.qty,
+        rate: updatedOrder.rate ?? null,
+        delivery_date: data.deliveryDate,
+        notes: combinedNotes,
+        phone: updatedOrder.phone ?? null,
+        address: updatedOrder.address ?? null,
+        amount_paid: updatedOrder.amountPaid ?? 0,
+        payment_status: updatedOrder.paymentStatus ?? "Unpaid",
+      }).eq("id", id);
+
+      if (error && (error.message?.includes("column") || error.code === "PGRST204")) {
+        const fbPayload: any = {
           customer: data.customer.trim(),
-          items: updatedOrder.items,
           product_id: updatedOrder.productId || null,
           qty: updatedOrder.qty,
           rate: updatedOrder.rate ?? null,
@@ -4930,34 +5085,23 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
           notes: combinedNotes,
           phone: updatedOrder.phone ?? null,
           address: updatedOrder.address ?? null,
-          amount_paid: updatedOrder.amountPaid ?? 0,
-          payment_status: updatedOrder.paymentStatus ?? "Unpaid",
-        }).eq("id", id);
+        };
+        const fb = await client.from("orders").update(fbPayload).eq("id", id);
+        error = fb.error;
 
-        if (error) {
-          const fbPayload: any = {
-            customer: data.customer.trim(),
-            product_id: updatedOrder.productId || null,
-            qty: updatedOrder.qty,
-            rate: updatedOrder.rate ?? null,
-            delivery_date: data.deliveryDate,
-            notes: combinedNotes,
-            phone: updatedOrder.phone ?? null,
-            address: updatedOrder.address ?? null,
-          };
-          const fb = await client.from("orders").update(fbPayload).eq("id", id);
-          error = fb.error;
-
-          if (error) {
-            delete fbPayload.phone;
-            delete fbPayload.address;
-            const fb2 = await client.from("orders").update(fbPayload).eq("id", id);
-            error = fb2.error;
-          }
+        if (error && (error.message?.includes("column") || error.code === "PGRST204")) {
+          delete fbPayload.phone;
+          delete fbPayload.address;
+          const fb2 = await client.from("orders").update(fbPayload).eq("id", id);
+          error = fb2.error;
         }
-      } catch (err: any) {
-        console.warn("Supabase update notice:", err.message);
       }
+
+      if (error) throw error;
+      addToast("success", `Order updated`);
+    } catch (err: any) {
+      setOrders(prevOrders);
+      addToast("error", `Failed to update order: ${err.message || "Database error"}`);
     }
   };
 
@@ -5059,7 +5203,10 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
     const client = getSupabase();
     if (client) {
       try {
-        const { error } = await client.from("customers").delete().or(`id.eq.${id},name.eq.${name}`);
+        const isNumericId = typeof id === "number" || /^\d+$/.test(String(id));
+        const { error } = isNumericId
+          ? await client.from("customers").delete().eq("id", id)
+          : await client.from("customers").delete().eq("name", name);
         if (error) throw error;
         addToast("info", `Customer "${name}" deleted`);
       } catch (err: any) {
@@ -5095,6 +5242,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
   };
 
   const updatePayment = async (id: string, amountPaid: number) => {
+    const prevOrders = [...orders];
     const target = orders.find((o) => o.id === id);
     if (!target) return;
     const total = getOrderTotal(target, products);
@@ -5106,34 +5254,40 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
     );
     setOrders(updatedOrders);
 
-    addToast("success", `Payment of ${money(amountPaid)} recorded for ${target.customer}`);
-
     const client = getSupabase();
-    if (client) {
-      try {
-        // 1. Try updating direct columns in Supabase
-        const { error } = await client
-          .from("orders")
-          .update({
-            amount_paid: amountPaid,
-            payment_status: paymentStatus,
-          })
-          .eq("id", id);
+    if (!client) {
+      addToast("success", `Payment of ${money(amountPaid)} recorded for ${target.customer}`);
+      return;
+    }
 
-        // 2. Fallback: if columns don't exist yet, save payment info in notes
-        if (error) {
-          const cleanNote = parseDhuniyaData(target.notes).cleanNotes || "";
-          const metaTag = encodeDhuniyaData({
-            items: target.items,
-            amountPaid,
-            paymentStatus,
-          });
-          const combinedNotes = cleanNote ? `${cleanNote}\n${metaTag}` : metaTag;
-          await client.from("orders").update({ notes: combinedNotes }).eq("id", id);
-        }
-      } catch (err: any) {
-        console.warn("Supabase payment update note:", err.message);
+    try {
+      // 1. Try updating direct columns in Supabase
+      let { error } = await client
+        .from("orders")
+        .update({
+          amount_paid: amountPaid,
+          payment_status: paymentStatus,
+        })
+        .eq("id", id);
+
+      // 2. Fallback: if columns don't exist yet, save payment info in notes
+      if (error && (error.message?.includes("column") || error.code === "PGRST204")) {
+        const cleanNote = parseDhuniyaData(target.notes).cleanNotes || "";
+        const metaTag = encodeDhuniyaData({
+          items: target.items,
+          amountPaid,
+          paymentStatus,
+        });
+        const combinedNotes = cleanNote ? `${cleanNote}\n${metaTag}` : metaTag;
+        const fb = await client.from("orders").update({ notes: combinedNotes }).eq("id", id);
+        error = fb.error;
       }
+
+      if (error) throw error;
+      addToast("success", `Payment of ${money(amountPaid)} recorded for ${target.customer}`);
+    } catch (err: any) {
+      setOrders(prevOrders);
+      addToast("error", `Failed to record payment: ${err.message || "Database error"}`);
     }
   };
 

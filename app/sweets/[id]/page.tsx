@@ -81,18 +81,19 @@ export default function SweetDetailPage() {
             price: Number(p.price),
             active: Boolean(p.active),
             imageUrl: p.image_url || undefined,
-            images: Array.isArray(p.images) ? p.images : (p.images ? JSON.parse(p.images) : []),
+            images: Array.isArray(p.images) ? p.images : (p.images ? (() => { try { return JSON.parse(p.images); } catch { return []; } })() : []),
             description: p.description || undefined,
             contents: p.contents || undefined,
           }));
-          setAllProducts(mapped);
-
-          const found = mapped.find((p) => p.id === productId);
-          if (found) {
-            setProduct(found);
-          } else {
-            setProduct(null);
+          // Deduplicate otherSweets by name while still allowing direct lookup by requested productId
+          const found = mapped.find((p) => p.id === productId) || null;
+          const uniqueMap = new Map<string, Product>();
+          for (const item of mapped) {
+            const key = item.name.trim().toLowerCase();
+            if (!uniqueMap.has(key)) uniqueMap.set(key, item);
           }
+          setAllProducts(Array.from(uniqueMap.values()));
+          setProduct(found);
         } else {
           setProduct(null);
         }
