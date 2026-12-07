@@ -167,9 +167,9 @@ export default function SweetDetailPage() {
 
         <Link href="/" className="flex items-center gap-2">
           <div className="flex size-7 items-center justify-center rounded-lg overflow-hidden bg-white/10 p-0.5 border border-white/15">
-            <img src="/logo.jpg" alt="Dhuniya" className="size-full object-cover rounded-md" />
+            <img src="/logo.jpg" alt="Duniya" className="size-full object-cover rounded-md" />
           </div>
-          <span className="font-extrabold text-sm text-white hidden sm:inline">Dhuniya Products</span>
+          <span className="font-extrabold text-sm text-white hidden sm:inline">Duniya Products</span>
         </Link>
 
         <a
@@ -222,7 +222,7 @@ export default function SweetDetailPage() {
                 <div className="size-24 rounded-3xl bg-gradient-to-br from-amber-500/20 to-orange-500/20 border border-amber-500/30 flex items-center justify-center mb-3">
                   <span className="text-4xl font-black text-amber-300">{initials}</span>
                 </div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-amber-400/80">Dhuniya Products</p>
+                <p className="text-xs font-semibold uppercase tracking-wider text-amber-400/80">Duniya Products</p>
               </div>
             )}
 
@@ -359,7 +359,7 @@ export default function SweetDetailPage() {
               </a>
 
               <a
-                href={`https://wa.me/94756656135?text=${encodeURIComponent(`Hello Dhuniya Products, I would like to order ${product.name} (${money(product.price)} / ${product.unit}).`)}`}
+                href={`https://wa.me/94756656135?text=${encodeURIComponent(`Hello Duniya Products, I would like to order ${product.name} (${money(product.price)} / ${product.unit}).`)}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/15 py-4 px-6 text-sm sm:text-base font-bold text-emerald-300 hover:bg-emerald-500/25 hover:border-emerald-400 transition-all cursor-pointer text-center"
@@ -489,7 +489,7 @@ export default function SweetDetailPage() {
 
       {/* Footer */}
       <footer className="mt-16 border-t border-white/10 bg-black px-4 py-8 text-center text-xs text-slate-500">
-        <p className="text-slate-400">Dhuniya Products · Eastern Traditional Sweet · Maruthamunai</p>
+        <p className="text-slate-400">Duniya Products · Eastern Traditional Sweet · Maruthamunai</p>
         <p className="mt-1">Direct Orders: 0756656135</p>
       </footer>
     </div>

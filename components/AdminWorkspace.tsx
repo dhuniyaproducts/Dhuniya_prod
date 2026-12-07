@@ -22,6 +22,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  MessageCircle,
   Package,
   PackagePlus,
   Phone,
@@ -228,6 +229,19 @@ export const parseDhuniyaData = (notes?: string | null): { cleanNotes?: string; 
   }
 };
 
+export const formatWhatsAppPhone = (raw?: string | null): string | null => {
+  if (!raw) return null;
+  let digits = raw.replace(/[^\d+]/g, "");
+  if (digits.startsWith("+")) digits = digits.slice(1);
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("0") && digits.length === 10) {
+    digits = "94" + digits.slice(1);
+  } else if (digits.length === 9 && digits.startsWith("7")) {
+    digits = "94" + digits;
+  }
+  return digits.length >= 9 ? digits : null;
+};
+
 
 export const STATUS_OPTIONS = [
   "Pending",
@@ -431,7 +445,7 @@ function PageHeader({ title, onMenu, action }: { title: string; onMenu?: () => v
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         <div className="hidden sm:flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-600">
           <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span className="font-medium">Dhuniya Live</span>
+          <span className="font-medium">Duniya Live</span>
         </div>
         <button
           className="relative flex size-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors active:scale-95"
@@ -520,10 +534,10 @@ function Sidebar({ active, setActive, open, setOpen, orderCount, customerCount =
         <div className="flex items-center justify-between px-1">
           <div className="flex items-center gap-3">
             <div className="flex size-11 items-center justify-center rounded-xl overflow-hidden bg-white/10 p-0.5 border border-white/15 shrink-0">
-              <img src="/logo.jpg" alt="Dhuniya Products" className="size-full object-cover rounded-lg" />
+              <img src="/logo.jpg" alt="Duniya Products" className="size-full object-cover rounded-lg" />
             </div>
             <div>
-              <p className="text-[17px] font-bold tracking-tight text-white leading-tight">Dhuniya Products</p>
+              <p className="text-[17px] font-bold tracking-tight text-white leading-tight">Duniya Products</p>
               <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400">Eastern Traditional Sweets</p>
             </div>
           </div>
@@ -589,7 +603,7 @@ function Sidebar({ active, setActive, open, setOpen, orderCount, customerCount =
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <div className="flex items-center gap-2 text-amber-400">
               <Factory className="size-4" />
-              <span className="text-xs font-bold uppercase tracking-wider">Dhuniya Products</span>
+              <span className="text-xs font-bold uppercase tracking-wider">Duniya Products</span>
             </div>
             <p className="mt-1 text-xs text-slate-400">Eastern Traditional Sweets · KDS/1597</p>
             <p className="mt-1 text-[11px] text-slate-500">138, France City, Maruthamunai</p>
@@ -658,10 +672,10 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
   ctx.fillStyle = topGrad;
   ctx.fillRect(0, 0, width, 8);
 
-  // Dhuniya Products Official Branding
+  // Duniya Products Official Branding
   ctx.fillStyle = "#78350f";
   ctx.font = "bold 34px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("DHUNIYA PRODUCTS", 48, 62);
+  ctx.fillText("DUNIYA PRODUCTS", 48, 62);
 
   ctx.fillStyle = "#b45309";
   ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
@@ -856,7 +870,7 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
   ctx.textAlign = "center";
   ctx.fillStyle = "#94a3b8";
   ctx.font = "italic 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  ctx.fillText("Thank you for choosing Dhuniya Products! Sweetening your special moments.", width / 2, footerY);
+  ctx.fillText("Thank you for choosing Duniya Products! Sweetening your special moments.", width / 2, footerY);
   ctx.textAlign = "left";
 
   const dataUrl = canvas.toDataURL("image/png");
@@ -867,11 +881,32 @@ async function generateBillImage(order: Order, products: Product[]): Promise<{ b
   return { blob, dataUrl };
 }
 
-function Invoice({ order, products, onClose }: {
-  order: Order; products: Product[]; onClose: () => void;
+function Invoice({ order, products, customers, onClose }: {
+  order: Order; products: Product[]; customers?: Customer[]; onClose: () => void;
 }) {
   useModalBackHandler(true, onClose);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [cachedBillImg, setCachedBillImg] = useState<{ blob: Blob; dataUrl: string } | null>(null);
+  const [waNotice, setWaNotice] = useState<string | null>(null);
+
+  const matchedCustomer = customers?.find(
+    (c) => c.name.trim().toLowerCase() === order.customer.trim().toLowerCase()
+  );
+  const customerPhone = (order.phone || matchedCustomer?.phone || "").trim();
+  const waPhone = formatWhatsAppPhone(customerPhone);
+
+  useEffect(() => {
+    let active = true;
+    generateBillImage(order, products)
+      .then((img) => {
+        if (active) setCachedBillImg(img);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [order, products]);
+
   const items = getOrderItems(order);
   const rawLineItems = items.map((item) => {
     const prod = products.find((p) => p.id === item.productId);
@@ -905,9 +940,9 @@ function Invoice({ order, products, onClose }: {
   const handleSaveImage = async () => {
     setIsGenerating(true);
     try {
-      const { dataUrl } = await generateBillImage(order, products);
+      const { dataUrl } = cachedBillImg || (await generateBillImage(order, products));
       const safeName = order.customer.trim().replace(/[^a-zA-Z0-9]/g, "_");
-      const fileName = `Dhuniya-Bill-${safeName}.png`;
+      const fileName = `Duniya-Bill-${safeName}.png`;
       const a = document.createElement("a");
       a.href = dataUrl;
       a.download = fileName;
@@ -924,14 +959,14 @@ function Invoice({ order, products, onClose }: {
   const handleShareBill = async () => {
     setIsGenerating(true);
     try {
-      const { blob, dataUrl } = await generateBillImage(order, products);
+      const { blob, dataUrl } = cachedBillImg || (await generateBillImage(order, products));
       const safeName = order.customer.trim().replace(/[^a-zA-Z0-9]/g, "_");
-      const fileName = `Dhuniya-Bill-${safeName}.png`;
+      const fileName = `Duniya-Bill-${safeName}.png`;
       const file = new File([blob], fileName, { type: "image/png" });
 
       if (typeof navigator !== "undefined" && navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
-          title: `Dhuniya Bill - ${order.customer}`,
+          title: `Duniya Bill - ${order.customer}`,
           text: `Customer Bill for ${order.customer} · Total: ${money(total)}`,
           files: [file],
         });
@@ -952,6 +987,64 @@ function Invoice({ order, products, onClose }: {
     }
   };
 
+  const handleWhatsAppBill = async () => {
+    if (!waPhone) return;
+    setIsGenerating(true);
+    setWaNotice(null);
+    try {
+      const img = cachedBillImg || (await generateBillImage(order, products));
+      const safeName = order.customer.trim().replace(/[^a-zA-Z0-9]/g, "_");
+      const fileName = `Duniya-Bill-${safeName}.png`;
+
+      let copiedToClipboard = false;
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.write === "function" &&
+        typeof ClipboardItem !== "undefined"
+      ) {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": img.blob })]);
+          copiedToClipboard = true;
+        } catch {
+          copiedToClipboard = false;
+        }
+      }
+
+      if (!copiedToClipboard) {
+        const a = document.createElement("a");
+        a.href = img.dataUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+
+      const amtPaid = order.amountPaid ?? 0;
+      const balance = Math.max(0, total - amtPaid);
+      const paymentLine =
+        amtPaid >= total && total > 0
+          ? "Status: Paid in Full"
+          : amtPaid > 0
+          ? `Advance Paid: ${money(amtPaid)} | Balance Due: ${money(balance)}`
+          : `Total Amount: ${money(total)}`;
+
+      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\nDate: ${dateLabel(getTodayStr())}\nTotal: ${money(total)}\n${paymentLine}\n\nThank you for your order!`;
+      const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
+      window.open(waUrl, "_blank", "noopener,noreferrer");
+
+      setWaNotice(
+        copiedToClipboard
+          ? `Bill image copied! In ${order.customer}'s WhatsApp chat, press Paste (Ctrl+V) to send the bill image.`
+          : `Bill image downloaded (${fileName})! Attach it in ${order.customer}'s opened WhatsApp chat.`
+      );
+    } catch (err) {
+      console.error("Failed to send WhatsApp bill:", err);
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
   return (
     <div className="invoice-modal-overlay fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-2.5 sm:p-4 backdrop-blur-xs flex items-center justify-center" onClick={onClose}>
       <div className="invoice-card my-auto w-full max-w-[680px] max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
@@ -965,6 +1058,18 @@ function Invoice({ order, products, onClose }: {
 
             {/* Desktop Action Buttons + Close */}
             <div className="hidden sm:flex items-center gap-2">
+              {waPhone && (
+                <Button
+                  size="sm"
+                  disabled={isGenerating}
+                  onClick={handleWhatsAppBill}
+                  className="bg-[#25D366] text-white hover:bg-[#1ebe5d] text-xs font-bold h-8 px-3 gap-1.5 shadow-xs transition-colors"
+                  title={`Send bill image to ${order.customer} (${customerPhone}) on WhatsApp`}
+                >
+                  <MessageCircle className="size-3.5" />
+                  <span>WhatsApp</span>
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="outline"
@@ -997,29 +1102,55 @@ function Invoice({ order, products, onClose }: {
             </button>
           </div>
 
-          {/* Mobile Action Buttons (Two full-width responsive buttons, never overflows) */}
-          <div className="flex sm:hidden items-center gap-2 pt-0.5">
+          {/* Mobile Action Buttons (Full-width responsive buttons, never overflows) */}
+          <div className="flex sm:hidden items-center gap-1.5 pt-0.5">
+            {waPhone && (
+              <Button
+                size="sm"
+                disabled={isGenerating}
+                onClick={handleWhatsAppBill}
+                className="flex-1 bg-[#25D366] text-white hover:bg-[#1ebe5d] text-xs font-bold h-8.5 px-2 gap-1 justify-center shadow-2xs"
+                title={`Send bill to ${customerPhone} on WhatsApp`}
+              >
+                <MessageCircle className="size-3.5" />
+                <span>WhatsApp</span>
+              </Button>
+            )}
             <Button
               size="sm"
               variant="outline"
               disabled={isGenerating}
               onClick={handleShareBill}
-              className="flex-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold h-8.5 px-2 gap-1.5 justify-center shadow-2xs"
+              className="flex-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold h-8.5 px-2 gap-1 justify-center shadow-2xs"
             >
               <Share2 className="size-3.5 text-emerald-700" />
-              <span>Share Bill</span>
+              <span>Share</span>
             </Button>
             <Button
               size="sm"
               disabled={isGenerating}
               onClick={handleSaveImage}
-              className="flex-1 bg-amber-600 text-white hover:bg-amber-700 text-xs font-bold h-8.5 px-2 gap-1.5 shadow-2xs justify-center"
+              className="flex-1 bg-amber-600 text-white hover:bg-amber-700 text-xs font-bold h-8.5 px-2 gap-1 shadow-2xs justify-center"
             >
               <ImageIcon className="size-3.5" />
-              <span>{isGenerating ? "Saving..." : "Save Image"}</span>
+              <span>{isGenerating ? "Saving..." : "Save"}</span>
             </Button>
           </div>
         </div>
+
+        {waNotice && (
+          <div className="shrink-0 bg-emerald-50 border-b border-emerald-200 px-4 py-2 text-xs font-medium text-emerald-900 flex items-center justify-between gap-2">
+            <span>{waNotice}</span>
+            <button
+              type="button"
+              onClick={() => setWaNotice(null)}
+              className="text-emerald-700 hover:text-emerald-950 font-bold shrink-0"
+              aria-label="Dismiss message"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Clean Bill Content (Only Customer Name, Today's Date, Sweets Table, and Bill Total) */}
         <article className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
@@ -5053,7 +5184,7 @@ export default function AdminWorkspace({ initialTab = "Dashboard" }: { initialTa
         </button>
       </nav>
 
-      {invoiceOrder && (<Invoice order={invoiceOrder} products={products} onClose={() => setInvoiceOrder(null)} />)}
+      {invoiceOrder && (<Invoice order={invoiceOrder} products={products} customers={customers} onClose={() => setInvoiceOrder(null)} />)}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

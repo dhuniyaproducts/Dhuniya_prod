@@ -69,7 +69,7 @@ function ProductCard({ product, index }: { product: Product; index: number }) {
             <div className="size-12 sm:size-20 rounded-xl sm:rounded-2xl bg-gradient-to-br from-amber-500/20 to-orange-500/20 border border-amber-500/30 flex items-center justify-center mb-2 sm:mb-3">
               <span className="text-lg sm:text-3xl font-black text-amber-300">{initials}</span>
             </div>
-            <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-amber-400/80">Dhuniya</p>
+            <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-amber-400/80">Duniya</p>
           </div>
         )}
 
@@ -159,7 +159,7 @@ function HeroSection() {
         </div>
 
         <h1 className="text-3xl sm:text-6xl md:text-8xl font-black tracking-tight text-white leading-[1.08] sm:leading-[1.02] mb-3 sm:mb-6">
-          <span>Dhuniya</span>{" "}
+          <span>Duniya</span>{" "}
           <span className="bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 bg-clip-text text-transparent">
             Products
           </span>
@@ -296,10 +296,10 @@ function Footer() {
       <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-6">
         <div className="flex items-center gap-3">
           <div className="flex size-11 items-center justify-center rounded-2xl overflow-hidden bg-white/10 p-0.5 border border-white/15 shrink-0">
-            <img src="/logo.jpg" alt="Dhuniya Products Logo" className="size-full object-cover rounded-xl" loading="lazy" decoding="async" width={44} height={44} />
+            <img src="/logo.jpg" alt="Duniya Products Logo" className="size-full object-cover rounded-xl" loading="lazy" decoding="async" width={44} height={44} />
           </div>
           <div>
-            <p className="font-black text-white text-base">Dhuniya Products</p>
+            <p className="font-black text-white text-base">Duniya Products</p>
             <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-400">Eastern Traditional Sweet</p>
           </div>
         </div>
@@ -412,10 +412,10 @@ export default function PublicPage() {
       <nav className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-3 sm:px-8 py-2.5 sm:py-4 bg-black/90 border-b border-white/10">
         <div className="flex items-center gap-2 sm:gap-3">
           <div className="flex size-8 sm:size-10 items-center justify-center rounded-lg sm:rounded-xl overflow-hidden bg-white/10 p-0.5 border border-white/15 shadow-md shadow-amber-500/20 shrink-0">
-            <img src="/logo.jpg" alt="Dhuniya Products Logo" className="size-full object-cover rounded-md sm:rounded-lg" loading="eager" decoding="async" width={40} height={40} />
+            <img src="/logo.jpg" alt="Duniya Products Logo" className="size-full object-cover rounded-md sm:rounded-lg" loading="eager" decoding="async" width={40} height={40} />
           </div>
           <div>
-            <span className="font-black text-white text-xs sm:text-base tracking-tight block">Dhuniya Products</span>
+            <span className="font-black text-white text-xs sm:text-base tracking-tight block">Duniya Products</span>
             <span className="hidden sm:block text-[9px] font-bold uppercase tracking-[0.2em] text-amber-400">Eastern Traditional Sweet</span>
           </div>
         </div>
