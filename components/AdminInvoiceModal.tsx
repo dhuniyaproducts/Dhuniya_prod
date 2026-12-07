@@ -486,7 +486,7 @@ export default function AdminInvoiceModal({
         document.body.removeChild(a);
       }
 
-      const msg = `Assalamu Alaikum ${order.customer},\nHere is your bill from *Duniya Products*.\nDate: ${dateLabel(getTodayStr())}\nFinal Bill: ${money(total)}\n\nThank you for your order!`;
+      const msg = `Hi ${order.customer},\nHere is your bill from *Duniya Products*.\nDate: ${dateLabel(getTodayStr())}\nFinal Bill: ${money(total)}\n\nThank you for your order!`;
       const waUrl = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
       window.open(waUrl, "_blank", "noopener,noreferrer");
 
